@@ -1,0 +1,20 @@
+[Unit]
+Description=Key Volume signal bot (signals only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/kvbot
+ExecStart=/usr/bin/python3 /opt/kvbot/kvbot.py --config /opt/kvbot/config.json
+Restart=always
+RestartSec=30
+# Chạy bằng user riêng, chỉ được ghi vào /opt/kvbot (xem README).
+User=kvbot
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/kvbot
+
+[Install]
+WantedBy=multi-user.target

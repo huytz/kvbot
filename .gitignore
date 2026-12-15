@@ -1,0 +1,7 @@
+config.json
+kvbot.db*
+.venv/
+logs/
+__pycache__/
+*.pyc
+.DS_Store
