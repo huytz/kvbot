@@ -583,25 +583,30 @@ def score_views(rows, bars):
     return out
 
 
-def views_report(rows, bars):
+def views_report(rows, bars, html=False):
+    """Scores as a fixed-width table; html=True wraps it in <pre> for Telegram."""
     if not rows:
         return "No trend views recorded yet (they are logged at every auto-trend refresh)."
     sc = score_views(rows, bars)
-    lines = [f"Trend views {local_time(rows[0]['ts'], '%d/%m')}–{local_time(rows[-1]['ts'], '%d/%m')} "
-             f"(UTC+7), {len(rows)} recorded. hit = price moved the called way; avg = mean move that way."]
+    table = [f"{'Source':<6}  {'After':>5}  {'Scored':>6}  {'Hit':>4}  {'Avg':>7}"]
     for name, st in sc.items():
-        lines.append(f"{name}: {st['views']} views, {st['unclear']} unclear")
         for h, x in st["h"].items():
-            if x["n"]:
-                lines.append(f"  +{h}h: {x['n']} scored · hit {round(100 * x['hit'] / x['n'])}% · "
-                             f"avg {x['sum'] / x['n']:+.2f}%")
-        if st["stopped"][1]:
-            lines.append(f"  invalidation crossed within 24h: {st['stopped'][0]}/{st['stopped'][1]}")
-    both = [r for r in rows if r["source"] == "claude"]
-    if both:
-        same = sum(r["trend"] == r["swing_trend"] for r in both)
-        lines.append(f"claude agrees with swing on {same}/{len(both)} views")
-    lines.append("Views every few hours overlap, so treat fewer than ~100 scored views as noise.")
+            hit = f"{round(100 * x['hit'] / x['n'])}%" if x["n"] else "–"
+            avg = f"{x['sum'] / x['n']:+.2f}%" if x["n"] else "–"
+            table.append(f"{name:<6}  {f'+{h}h':>5}  {x['n']:>6}  {hit:>4}  {avg:>7}")
+    table = "\n".join(table)
+    cl = [r for r in rows if r["source"] == "claude"]
+    stop = sc["claude"]["stopped"]
+    lines = [f"Trend views · {local_time(rows[0]['ts'], '%d/%m')}–{local_time(rows[-1]['ts'], '%d/%m')} "
+             f"(UTC+7) · {len(rows)} recorded",
+             f"<pre>{table}</pre>" if html else table,
+             "Hit = price moved the called way. Avg = mean move that way.",
+             " · ".join(f"{n}: {st['views']} views, {st['unclear']} unclear" for n, st in sc.items())]
+    if stop[1]:
+        lines.append(f"Invalidation crossed within 24h: {stop[0]}/{stop[1]}")
+    if cl:
+        lines.append(f"Claude agrees with swing: {sum(r['trend'] == r['swing_trend'] for r in cl)}/{len(cl)}")
+    lines.append("Under ~100 scored views this is noise.")
     return "\n".join(lines)
 
 
@@ -725,13 +730,15 @@ def book_line(db):
 
 
 # ----------------------------------------------------------------- telegram
-def telegram(cfg, text):
+def telegram(cfg, text, html=False):
     """Send one message, True on success. Never logs the URL: it holds the token."""
     url = f"https://api.telegram.org/bot{cfg['telegram_token']}/sendMessage"
+    data = {"chat_id": cfg["telegram_chat_id"], "text": text[:4000]}
+    if html:
+        data["parse_mode"] = "HTML"
     for attempt in range(2):
         try:
-            r = requests.post(url, data={"chat_id": cfg["telegram_chat_id"], "text": text[:4000]},
-                              timeout=15)
+            r = requests.post(url, data=data, timeout=15)
             if r.ok:
                 return True
             log.error("telegram rejected: HTTP %s %s", r.status_code, r.text[:200])
@@ -1204,10 +1211,11 @@ def reload_config(cfg, db):
 def weekly_views(cfg, db, now):
     """On Mondays, send how the recorded trend views scored against price."""
     rows = db.execute("SELECT * FROM views ORDER BY ts").fetchall()
-    if not rows or local_day(now).weekday() != 0:
+    if not rows or local_day(now).weekday() != 0 or not tg_ready(cfg):
         return
-    try:
-        notify(cfg, views_report(rows, fetch_klines(cfg["symbol"], "1h", 999, int(now))), db)
+    try:                                                         # table needs HTML: no outbox
+        telegram(cfg, views_report(rows, fetch_klines(cfg["symbol"], "1h", 999, int(now)), html=True),
+                 html=True)
     except Exception as e:                                       # noqa: BLE001
         log.error("views report failed: %s", e)
 

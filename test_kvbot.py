@@ -293,8 +293,12 @@ class AutoTrendTest(unittest.TestCase):
         self.assertEqual((w["views"], w["unclear"]), (3, 1))
         self.assertEqual((w["h"][4]["n"], w["h"][4]["hit"]), (2, 1))  # one up call lost, one down won
         text = kv.views_report(rows, bars)
-        self.assertIn("claude: 2 views, 1 unclear", text)
-        self.assertIn("agrees with swing on 1/2", text)
+        self.assertIn("claude    +4h       1  100%   +3.00%", text)
+        self.assertIn("swing     +4h       2   50%", text)
+        self.assertIn("claude: 2 views, 1 unclear · swing: 3 views, 1 unclear", text)
+        self.assertIn("Claude agrees with swing: 1/2", text)
+        self.assertNotIn("<pre>", text)
+        self.assertIn("<pre>Source", kv.views_report(rows, bars, html=True))
         self.assertIn("No trend views", kv.views_report([], []))
 
 
