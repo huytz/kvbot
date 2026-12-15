@@ -270,6 +270,32 @@ class AutoTrendTest(unittest.TestCase):
         self.assertEqual(len(sent), 3)
         self.assertEqual(kv.view_cfg(cfg, db, late + 90000)["trend"], "unclear")
         self.assertEqual(kv.view_cfg(dict(cfg, trend="down"), db)["trend"], "down")
+        rows = db.execute("SELECT * FROM views ORDER BY ts").fetchall()     # kept view = no row
+        self.assertEqual([(r["ts"], r["source"], r["trend"], r["swing_trend"]) for r in rows],
+                         [(1000, "swing", "down", "down"), (2000, "claude", "up", "down"),
+                          (late, "swing", "down", "down")])
+        self.assertEqual(rows[1]["price"], b4[-1][4])
+
+    def test_score_views(self):
+        hour = 3600
+        bars = [(T0 + k * hour, 0, 0, 0, 100 - k, 1.0) for k in range(30)]    # falls 1 an hour
+        rows = [{"ts": T0, "source": "claude", "trend": "down", "invalidation": 105, "price": 100,
+                 "swing_trend": "up"},
+                {"ts": T0 + hour, "source": "claude", "trend": "unclear", "invalidation": None,
+                 "price": 99, "swing_trend": "unclear"},
+                {"ts": T0 + 2 * hour, "source": "swing", "trend": "down", "invalidation": 104,
+                 "price": 98, "swing_trend": "down"}]
+        sc = kv.score_views(rows, bars)
+        c, w = sc["claude"], sc["swing"]
+        self.assertEqual((c["views"], c["unclear"], c["stopped"]), (2, 1, [0, 1]))
+        self.assertEqual((c["h"][4]["n"], c["h"][4]["hit"]), (1, 1))
+        self.assertAlmostEqual(c["h"][4]["sum"], 3.0)                # close 97 vs 100, called down
+        self.assertEqual((w["views"], w["unclear"]), (3, 1))
+        self.assertEqual((w["h"][4]["n"], w["h"][4]["hit"]), (2, 1))  # one up call lost, one down won
+        text = kv.views_report(rows, bars)
+        self.assertIn("claude: 2 views, 1 unclear", text)
+        self.assertIn("agrees with swing on 1/2", text)
+        self.assertIn("No trend views", kv.views_report([], []))
 
 
 class TelegramSetupTest(unittest.TestCase):

@@ -31,6 +31,7 @@ Modes:
   python kvbot.py                 run forever, once after every 15m close
   python kvbot.py --once          one pass, then exit (for cron)
   python kvbot.py --trend         refresh the auto trend now and print it
+  python kvbot.py --views         score the recorded trend views against price
   python kvbot.py --telegram-test check the token, find the chat id, send a test
   python kvbot.py --chart f.png   draw the current chart into a PNG file
   python kvbot.py --replay f.csv  walk a CSV of 15m candles bar by bar and print
@@ -56,7 +57,7 @@ BASES = ["https://api.binance.com", "https://data-api.binance.vision"]
 M15 = 900
 H4 = 14400
 D1 = 86400
-STEP = {"15m": M15, "4h": H4, "1d": D1}
+STEP = {"15m": M15, "1h": 3600, "4h": H4, "1d": D1}
 OPEN = ("pending", "active")
 log = logging.getLogger("kvbot")
 
@@ -532,8 +533,12 @@ def refresh_trend(cfg, db, b4, b1, now, send):
                        + ("Keeping the previous view." if fresh else "Using swing structure for now."))
             if fresh:
                 return prev
-    view = view or swing_view(b4, b1, cfg)
+    swing = swing_view(b4, b1, cfg)
+    view = view or swing
     view["ts"] = int(now)
+    db.execute("INSERT OR REPLACE INTO views VALUES(?,?,?,?,?,?,?,?)",      # journal for --views
+               (int(now), view["source"], view["trend"], view["invalidation"], view.get("confidence"),
+                b4[-1][4], swing["trend"], view["reason"]))
     if not prev or (prev["trend"], prev["invalidation"]) != (view["trend"], view["invalidation"]):
         side = "above" if view["trend"] == "down" else "below"
         tail = f" · invalid on a 4h close {side} {fmt(view['invalidation'])}" \
@@ -542,6 +547,62 @@ def refresh_trend(cfg, db, b4, b1, now, send):
                   f"{tail} · 1d {view['trend_1d']}, 4h {view['trend_4h']} · {view['reason']}")
     meta_set(db, "trend_view", json.dumps(view, ensure_ascii=False))
     return view
+
+
+HORIZONS = (4, 12, 24)                                  # hours after a view
+
+
+def score_views(rows, bars):
+    """Did price follow each recorded view? rows = views table, bars = closed 1h candles."""
+    close = {b[0]: b[4] for b in bars}
+    out = {}
+    for name, pick in (("claude", lambda r: r["trend"] if r["source"] == "claude" else None),
+                       ("swing", lambda r: r["swing_trend"])):
+        st = {"views": 0, "unclear": 0, "stopped": [0, 0],
+              "h": {h: {"n": 0, "hit": 0, "sum": 0.0} for h in HORIZONS}}
+        for r in rows:
+            trend = pick(r)
+            if trend is None:
+                continue
+            st["views"] += 1
+            if trend not in ("up", "down"):
+                st["unclear"] += 1
+                continue
+            sign = 1 if trend == "up" else -1
+            for h in HORIZONS:
+                t = (r["ts"] + h * 3600) // 3600 * 3600 - 3600      # last 1h candle closed by then
+                if t in close:
+                    ret = (close[t] / r["price"] - 1) * 100 * sign
+                    x = st["h"][h]
+                    x["n"], x["hit"], x["sum"] = x["n"] + 1, x["hit"] + (ret > 0), x["sum"] + ret
+            day = [close[t] for t in range(r["ts"] // 3600 * 3600, r["ts"] + D1, 3600) if t in close]
+            if name == "claude" and r["invalidation"] is not None and len(day) >= 23:
+                hit = any(c > r["invalidation"] if trend == "down" else c < r["invalidation"] for c in day)
+                st["stopped"] = [st["stopped"][0] + hit, st["stopped"][1] + 1]
+        out[name] = st
+    return out
+
+
+def views_report(rows, bars):
+    if not rows:
+        return "No trend views recorded yet (they are logged at every auto-trend refresh)."
+    sc = score_views(rows, bars)
+    lines = [f"Trend views {local_time(rows[0]['ts'], '%d/%m')}–{local_time(rows[-1]['ts'], '%d/%m')} "
+             f"(UTC+7), {len(rows)} recorded. hit = price moved the called way; avg = mean move that way."]
+    for name, st in sc.items():
+        lines.append(f"{name}: {st['views']} views, {st['unclear']} unclear")
+        for h, x in st["h"].items():
+            if x["n"]:
+                lines.append(f"  +{h}h: {x['n']} scored · hit {round(100 * x['hit'] / x['n'])}% · "
+                             f"avg {x['sum'] / x['n']:+.2f}%")
+        if st["stopped"][1]:
+            lines.append(f"  invalidation crossed within 24h: {st['stopped'][0]}/{st['stopped'][1]}")
+    both = [r for r in rows if r["source"] == "claude"]
+    if both:
+        same = sum(r["trend"] == r["swing_trend"] for r in both)
+        lines.append(f"claude agrees with swing on {same}/{len(both)} views")
+    lines.append("Views every few hours overlap, so treat fewer than ~100 scored views as noise.")
+    return "\n".join(lines)
 
 
 def view_cfg(cfg, db, now=None):
@@ -585,7 +646,10 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS signals(
  status TEXT, fill_time TEXT, close_time TEXT, result_r REAL, trend TEXT,
  price_at_signal REAL, kv_ratio REAL);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
-CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT);"""
+CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT);
+CREATE TABLE IF NOT EXISTS views(
+ ts INTEGER PRIMARY KEY, source TEXT, trend TEXT, invalidation REAL, confidence REAL,
+ price REAL, swing_trend TEXT, reason TEXT);"""
 
 
 def open_db(path):
@@ -1137,6 +1201,17 @@ def reload_config(cfg, db):
         cfg.update(new)
 
 
+def weekly_views(cfg, db, now):
+    """On Mondays, send how the recorded trend views scored against price."""
+    rows = db.execute("SELECT * FROM views ORDER BY ts").fetchall()
+    if not rows or local_day(now).weekday() != 0:
+        return
+    try:
+        notify(cfg, views_report(rows, fetch_klines(cfg["symbol"], "1h", 999, int(now))), db)
+    except Exception as e:                                       # noqa: BLE001
+        log.error("views report failed: %s", e)
+
+
 def housekeeping(cfg, db, trend, bars=None):
     """Daily alive message and a warning when no level-3 event is left in the calendar."""
     now = time.time()
@@ -1146,6 +1221,7 @@ def housekeeping(cfg, db, trend, bars=None):
         if once_a_day(cfg, db, "last_heartbeat",
                       f"KV bot is running · trend {trend} · {book_line(db)} · {opn} open") and bars:
             send_chart(cfg, db, bars, trend, f"{cfg['symbol']} M15 · {TREND_TEXT.get(trend, trend)}")
+            weekly_views(cfg, db, now)
     if cfg["events_source"] == "claude":                  # the calendar is looked up for us
         return
     future = any(t > now for t, *_ in big_events(cfg["events"]))
@@ -1254,6 +1330,7 @@ def main():
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--replay", metavar="CSV")
     ap.add_argument("--trend", action="store_true")
+    ap.add_argument("--views", action="store_true")
     ap.add_argument("--telegram-test", action="store_true")
     ap.add_argument("--chart", metavar="PNG")
     a = ap.parse_args()
@@ -1273,6 +1350,10 @@ def main():
         bars = fetch_klines(cfg["symbol"], "15m", cfg["window"], now)
         run = run_cfg(cfg, db, now)
         print(draw_chart(run, db, bars, run["trend"], a.chart))
+    elif a.views:
+        rows = db.execute("SELECT * FROM views ORDER BY ts").fetchall()
+        bars = fetch_klines(cfg["symbol"], "1h", 999, int(time.time())) if rows else []
+        print(views_report(rows, bars))
     elif a.trend:
         now = int(time.time())
         b4 = fetch_klines(cfg["symbol"], "4h", 200, now)

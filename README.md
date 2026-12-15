@@ -18,6 +18,7 @@ python kvbot.py --telegram-test   # after putting the @BotFather token in config
 | `python kvbot.py --replay sample_m15.csv` | replay a CSV of 15m candles |
 | `python kvbot.py --trend` | print the current trend view |
 | `python kvbot.py --chart out.png` | draw the chart |
+| `python kvbot.py --views` | score the recorded auto-trend views against price (also sent on Mondays) |
 | `./kvbotctl.sh start` | macOS background service (`stop`, `restart`, `status`, `logs`) |
 | `python3 -m unittest test_kvbot` | tests |
 
