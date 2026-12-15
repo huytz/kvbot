@@ -83,6 +83,11 @@ def render(d, path):
                     bbox={"boxstyle": "round,pad=0.3", "fc": BG, "ec": ACCENT},
                     arrowprops={"arrowstyle": "-", "color": ACCENT})
     high_side = (price - lo) < span / 2                      # put it away from the last candles
+    y0, y1 = ax.get_ylim()
+    busy = [(z["hi"] - y0) / (y1 - y0) for z in d["zones"]]  # zone labels sit at these heights
+    if any(f > 0.86 for f in busy) if high_side else any(f < 0.12 for f in busy):
+        other = any(f < 0.12 for f in busy) if high_side else any(f > 0.86 for f in busy)
+        high_side = high_side if other else not high_side    # move to the free corner
     ax.text(0.985, 0.95 if high_side else 0.04, d["status"], transform=ax.transAxes, ha="right",
             va="top" if high_side else "bottom", fontsize=20, fontweight="bold", color=MUTED)
 
