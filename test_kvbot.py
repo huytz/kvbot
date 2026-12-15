@@ -22,7 +22,7 @@ def bar(i, h, l, c=None):
 
 def short_rec(**kw):
     rec = {"id": "x", "side": "short", "signal_ts": T0, "entry_lo": 99.0, "entry_hi": 101.0,
-           "entry": 100.0, "sl": 102.0, "tp": 96.0, "rr_planned": 2.0, "status": "cho_khop",
+           "entry": 100.0, "sl": 102.0, "tp": 96.0, "rr_planned": 2.0, "status": "pending",
            "fill_time": None, "close_time": None, "result_r": None}
     rec.update(kw)
     return rec
@@ -31,7 +31,7 @@ def short_rec(**kw):
 class ResolveTest(unittest.TestCase):
     def test_edge_touch_is_not_a_fill(self):
         st = kv.resolve(short_rec(), [bar(0, 99.5, 98)], CFG)
-        self.assertEqual(st["status"], "cho_khop")
+        self.assertEqual(st["status"], "pending")
 
     def test_fill_at_entry_then_tp(self):
         st = kv.resolve(short_rec(), [bar(0, 100.5, 99), bar(1, 99, 95.5)], CFG)
@@ -39,18 +39,18 @@ class ResolveTest(unittest.TestCase):
 
     def test_tp_on_fill_bar_is_not_counted(self):
         st = kv.resolve(short_rec(), [bar(0, 100.5, 95)], CFG)
-        self.assertEqual(st["status"], "dang_chay")
+        self.assertEqual(st["status"], "active")
         again = kv.resolve(st, [bar(0, 100.5, 95)], CFG)
-        self.assertEqual(again["status"], "dang_chay")
+        self.assertEqual(again["status"], "active")
 
     def test_sl_on_fill_bar(self):
         st = kv.resolve(short_rec(), [bar(0, 102.5, 99)], CFG)
         self.assertEqual((st["status"], st["result_r"]), ("sl", -1.0))
 
     def test_missed_and_expired(self):
-        self.assertEqual(kv.resolve(short_rec(), [bar(0, 99, 95)], CFG)["status"], "lo")
+        self.assertEqual(kv.resolve(short_rec(), [bar(0, 99, 95)], CFG)["status"], "missed")
         flat = [bar(i, 99, 98) for i in range(97)]
-        self.assertEqual(kv.resolve(short_rec(), flat, CFG)["status"], "het_han")
+        self.assertEqual(kv.resolve(short_rec(), flat, CFG)["status"], "expired")
 
     def test_long_mirror(self):
         rec = short_rec(side="long", sl=98.0, tp=104.0)
@@ -143,7 +143,7 @@ class TelegramTest(unittest.TestCase):
         sent = []
         with mock.patch.object(kv, "telegram", lambda c, t: sent.append(t) or True):
             kv.flush_outbox(CFG, db)
-        self.assertEqual(sent, ["[gửi lại] signal"])
+        self.assertEqual(sent, ["[resent] signal"])
         self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 0)
 
 
@@ -192,7 +192,7 @@ class SampleDataTest(unittest.TestCase):
             kv.meta_set(db, "last_bar", bars[146][0])
             kv.once(cfg, db)
         self.assertEqual([c[0] for c in calls], [149, 147, 148, 149])
-        self.assertTrue(calls[1][1].startswith("[bù nến"))
+        self.assertTrue(calls[1][1].startswith("[catch-up"))
         self.assertEqual(calls[3][1], "")
 
 
@@ -257,7 +257,7 @@ class AutoTrendTest(unittest.TestCase):
         with mock.patch.object(kv, "ask_claude", side_effect=RuntimeError("boom")), mock.patch.object(kv, "notify"):
             v = kv.refresh_trend(cfg, db, b4, [], 1000, send)
         self.assertEqual((v["source"], v["trend"]), ("swing", "down"))
-        good = {"trend": "up", "invalidation_4h_close": 60, "trend_4h": "up", "trend_1d": "up", "reason": "sóng 3"}
+        good = {"trend": "up", "invalidation_4h_close": 60, "trend_4h": "up", "trend_1d": "up", "reason": "wave 3"}
         with mock.patch.object(kv, "ask_claude", return_value=good):
             v = kv.refresh_trend(cfg, db, b4, [], 2000, send)
         self.assertEqual((v["source"], v["trend"]), ("claude", "up"))
@@ -288,8 +288,8 @@ class TelegramSetupTest(unittest.TestCase):
         return code, "\n".join(lines), tg
 
     def test_finds_chat_id_and_saves_it(self):
-        upd = [{"message": {"chat": {"id": 4242, "type": "private", "first_name": "Huy"}}},
-               {"edited_message": {"chat": {"id": 4242, "type": "private", "first_name": "Huy"}}}]
+        upd = [{"message": {"chat": {"id": 4242, "type": "private", "first_name": "Sam"}}},
+               {"edited_message": {"chat": {"id": 4242, "type": "private", "first_name": "Sam"}}}]
         answers = {"getMe": {"ok": True, "result": {"username": "kv_bot"}},
                    "getUpdates": {"ok": True, "result": upd}}
         with tempfile.TemporaryDirectory() as d:
@@ -316,7 +316,7 @@ class TelegramSetupTest(unittest.TestCase):
         me = {"ok": True, "result": {"username": "kv_bot"}}
         code, out, _ = self.run_test(cfg, {"getMe": me, "getUpdates": {"ok": True, "result": []}})
         self.assertEqual(code, 1)
-        self.assertIn("60 giây", out)
+        self.assertIn("60 seconds", out)
         two = [{"message": {"chat": {"id": 1, "type": "private", "first_name": "A"}}},
                {"message": {"chat": {"id": -5, "type": "group", "title": "G"}}}]
         code, out, tg = self.run_test(dict(cfg), {"getMe": me, "getUpdates": {"ok": True, "result": two}})
@@ -340,20 +340,20 @@ class ChartTest(unittest.TestCase):
 
     def test_chart_data(self):
         d = kv.chart_data(dict(CFG, chart_bars=120), self.db, self.bars, "down")
-        self.assertEqual((len(d["bars"]), d["status"]), (120, "ĐỨNG NGOÀI"))
+        self.assertEqual((len(d["bars"]), d["status"]), (120, "STAND ASIDE"))
         self.assertLessEqual(len(d["zones"]), 5)
         self.assertTrue(all(0 <= i < 120 and r >= 2.5 for i, r in d["kv"].items()))
-        self.assertIn("4h giảm", d["subtitle"])
+        self.assertIn("4h down", d["subtitle"])
         last = self.bars[-1]
-        kv.save(self.db, short_rec(signal_ts=last[0] + kv.M15, status="dang_chay"))
+        kv.save(self.db, short_rec(signal_ts=last[0] + kv.M15, status="active"))
         d = kv.chart_data(dict(CFG, chart_bars=120), self.db, self.bars, "down")
-        self.assertEqual((d["status"], d["sfp_x"], d["sl"]), ("SHORT đang chạy", 119, 102.0))
+        self.assertEqual((d["status"], d["sfp_x"], d["sl"]), ("SHORT active", 119, 102.0))
 
     def test_news_window(self):
         t = self.bars[-1][0] + kv.M15 + 2 * 3600                 # news 2 h after the last candle
         iso = kv.iso(t)
         cfg = dict(CFG, chart_bars=120, events=[{"name": "PPI", "time_utc": iso, "importance": 3},
-                                                {"name": "nhỏ", "time_utc": iso, "importance": 2}])
+                                                {"name": "minor", "time_utc": iso, "importance": 2}])
         d = kv.chart_data(cfg, self.db, self.bars, "down")
         self.assertEqual(len(d["news"]), 1)
         e = d["news"][0]
@@ -364,7 +364,7 @@ class ChartTest(unittest.TestCase):
         try:
             import kvchart  # noqa: F401
         except ImportError:
-            self.skipTest("matplotlib chưa cài")
+            self.skipTest("matplotlib is not installed")
         with tempfile.TemporaryDirectory() as d:
             path = kv.draw_chart(CFG, self.db, self.bars, "down", os.path.join(d, "c.png"))
             with open(path, "rb") as f:
@@ -427,11 +427,11 @@ class NewsTest(unittest.TestCase):
             kv.news_followup(cfg, self.db, t + 200, self.send)
             self.assertEqual(len(self.sent), 1)
             ask.return_value = {"released": True, "actual": "0.4%", "forecast": "0.2%", "previous": "0.3%",
-                                "summary": "Cao hơn dự báo."}
+                                "summary": "Above forecast."}
             kv.news_followup(cfg, self.db, t + 1100, self.send)
             kv.news_followup(cfg, self.db, t + 2000, self.send)
         self.assertEqual((len(self.sent), ask.call_count), (2, 2))
-        self.assertIn("thực tế 0.4%", self.sent[1])
+        self.assertIn("actual 0.4%", self.sent[1])
 
     def test_gives_up_after_four_tries_and_manual_mode_never_asks(self):
         t = kv.ts_of("2026-12-15T13:30:00Z")
@@ -440,7 +440,7 @@ class NewsTest(unittest.TestCase):
             for k in range(6):
                 kv.news_followup(dict(self.cfg, events=ev), self.db, t + 200 + k * 900, self.send)
             self.assertEqual(ask.call_count, 4)
-            self.assertIn("chưa tìm được", self.sent[-1])
+            self.assertIn("no figures found", self.sent[-1])
             kv.news_followup(dict(self.cfg, events=ev, events_source="manual"), kv.open_db(":memory:"),
                              t + 200, self.send)
             self.assertEqual(ask.call_count, 4)

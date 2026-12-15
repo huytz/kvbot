@@ -7,14 +7,14 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt                      # noqa: E402
 from matplotlib.patches import Rectangle             # noqa: E402
 
-VN = timezone(timedelta(hours=7))
+TZ = timezone(timedelta(hours=7))
 BG, UP, DOWN, ACCENT = "#f6f2e6", "#1f7a5c", "#1c1c1c", "#8f2d1c"
 ZONE, ZONE_EDGE, MUTED = "#9fb0c8", "#7f8ea3", "#8a877e"
 PAD, NEWS = 30, "#c0392b"                            # empty candles on the right
 
 
 def num(x, d=0):
-    return f"{x:,.{d}f}".replace(",", "#").replace(".", ",").replace("#", ".")
+    return f"{x:,.{d}f}"
 
 
 def render(d, path):
@@ -69,7 +69,7 @@ def render(d, path):
                 color="white", bbox={"boxstyle": "square,pad=0.35", "fc": "black", "ec": "black"})
 
     # open signal: entry, stop, target and the SFP candle
-    for k, label, col in (("entry", "Vào", ACCENT), ("sl", "SL", "#c0392b"), ("tp", "TP", UP)):
+    for k, label, col in (("entry", "Entry", ACCENT), ("sl", "SL", "#c0392b"), ("tp", "TP", UP)):
         if d.get(k) is not None:
             ax.axhline(d[k], color=col, linewidth=1.3, linestyle="--", zorder=4)
             ax.text(1, d[k], f"{label} {num(d[k])} ", ha="left", va="bottom", fontsize=10,
@@ -119,7 +119,7 @@ def render(d, path):
     # time axis: a tick every 6 hours, UTC+7
     ticks, labels = [], []
     for i in range(n + pad):
-        t = datetime.fromtimestamp(bars[0][0] + i * 900, VN)
+        t = datetime.fromtimestamp(bars[0][0] + i * 900, TZ)
         if t.minute == 0 and t.hour % 6 == 0:
             ticks.append(i)
             labels.append(t.strftime("%d/%m %H:%M"))

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Key Volume SFP signal bot (BTCUSDT 15m).
 
-CHỈ BÁO TÍN HIỆU, KHÔNG ĐẶT LỆNH. Không cần API key Binance.
+SIGNALS ONLY, NO ORDERS. No Binance API key needed.
 
 Rules:
 - Trend is set by hand in config ("down" / "up" / "unclear"), or "auto": every
@@ -51,13 +51,13 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-VN = timezone(timedelta(hours=7))
+TZ = timezone(timedelta(hours=7))
 BASES = ["https://api.binance.com", "https://data-api.binance.vision"]
 M15 = 900
 H4 = 14400
 D1 = 86400
 STEP = {"15m": M15, "4h": H4, "1d": D1}
-OPEN = ("cho_khop", "dang_chay")
+OPEN = ("pending", "active")
 log = logging.getLogger("kvbot")
 
 DEFAULTS = {
@@ -102,8 +102,7 @@ DEFAULTS = {
 
 # ----------------------------------------------------------------- utilities
 def fmt(x, d=0):
-    s = f"{x:,.{d}f}"
-    return s.replace(",", "#").replace(".", ",").replace("#", ".")
+    return f"{x:,.{d}f}"
 
 
 def iso(ts):
@@ -118,12 +117,12 @@ def ts_of(text):
     return d.timestamp()
 
 
-def vn_day(ts):
-    return datetime.fromtimestamp(ts, VN).date()
+def local_day(ts):
+    return datetime.fromtimestamp(ts, TZ).date()
 
 
-def vn_time(ts, f="%H:%M %d/%m"):
-    return datetime.fromtimestamp(ts, VN).strftime(f)
+def local_time(ts, f="%H:%M %d/%m"):
+    return datetime.fromtimestamp(ts, TZ).strftime(f)
 
 
 def load_config(path):
@@ -145,21 +144,21 @@ def config_problems(cfg):
     """Human-readable list of config mistakes that would silence the bot."""
     out = []
     if cfg["trend"] not in ("down", "up", "unclear", "auto"):
-        out.append(f"trend '{cfg['trend']}' không hợp lệ (down / up / unclear / auto)")
+        out.append(f"trend '{cfg['trend']}' is not valid (down / up / unclear / auto)")
     if cfg["trend_source"] not in ("claude", "swing"):
-        out.append(f"trend_source '{cfg['trend_source']}' không hợp lệ (claude / swing)")
+        out.append(f"trend_source '{cfg['trend_source']}' is not valid (claude / swing)")
     inv = cfg["invalidation_4h_close"]
     if inv is not None and (isinstance(inv, bool) or not isinstance(inv, (int, float))):
-        out.append("invalidation_4h_close phải là số hoặc null")
+        out.append("invalidation_4h_close must be a number or null")
     if cfg["events_source"] not in ("manual", "claude"):
-        out.append(f"events_source '{cfg['events_source']}' không hợp lệ (manual / claude)")
+        out.append(f"events_source '{cfg['events_source']}' is not valid (manual / claude)")
     if not isinstance(cfg["events"], list):
-        return out + ["events phải là danh sách"]
+        return out + ["events must be a list"]
     for ev in cfg["events"]:
         try:
             ts_of(ev["time_utc"])
         except Exception:                                        # noqa: BLE001
-            out.append(f"sự kiện sai định dạng: {json.dumps(ev, ensure_ascii=False)[:80]}")
+            out.append(f"malformed event: {json.dumps(ev, ensure_ascii=False)[:80]}")
     return out
 
 
@@ -278,11 +277,11 @@ def levels_above(s, zs, cfg, upto):
         if all(s.h[p] > s.h[k] for k in range(p - n, p + n + 1) if k != p):
             lv.append((s.h[p], p + 1, "swing"))
     # previous UTC+7 day extreme
-    day = vn_day(s.t[upto])
-    prev = [k for k in range(upto) if vn_day(s.t[k]) == day - timedelta(days=1)]
-    first_today = next((k for k in range(upto + 1) if vn_day(s.t[k]) == day), upto)
+    day = local_day(s.t[upto])
+    prev = [k for k in range(upto) if local_day(s.t[k]) == day - timedelta(days=1)]
+    first_today = next((k for k in range(upto + 1) if local_day(s.t[k]) == day), upto)
     if prev:
-        lv.append((max(s.h[k] for k in prev), first_today, "đỉnh ngày trước"))
+        lv.append((max(s.h[k] for k in prev), first_today, "previous-day high"))
     return lv
 
 
@@ -296,8 +295,8 @@ def targets_below(s, zs, cfg, j, floor):
         if all(s.l[p] < s.l[k] for k in range(p - n, p + n + 1) if k != p):
             if min(s.l[p + 1:j + 1]) > s.l[p]:
                 out.append(s.l[p])
-    day = vn_day(s.t[j])
-    prev = [k for k in range(j) if vn_day(s.t[k]) == day - timedelta(days=1)]
+    day = local_day(s.t[j])
+    prev = [k for k in range(j) if local_day(s.t[k]) == day - timedelta(days=1)]
     if prev:
         out.append(min(s.l[k] for k in prev))
     return [p for p in out if p < floor]
@@ -414,7 +413,7 @@ def swing_view(b4, b1, cfg):
         if inv is None or (inv <= last if trend == "down" else inv >= last):
             trend, inv = "unclear", None
     return {"trend": trend, "invalidation": inv, "trend_4h": t4, "trend_1d": t1,
-            "source": "swing", "reason": "cấu trúc đỉnh/đáy 4h và 1d"}
+            "source": "swing", "reason": "4h and 1d swing structure"}
 
 
 CLAUDE_SYSTEM = (
@@ -430,7 +429,7 @@ CLAUDE_SYSTEM = (
     "never the shortest, wave 4 does not enter wave 1 territory in an impulse.\n"
     "- A previous view may be given. Keep its trend and invalidation unless price has "
     "invalidated it or a clearly better count exists: the bot must not flip-flop.\n"
-    "- count_1d, count_4h: one short sentence each. reason: Vietnamese, at most 200 characters.")
+    "- count_1d, count_4h: one short sentence each. reason: English, at most 200 characters.")
 
 CLAUDE_SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -475,7 +474,7 @@ def ask_claude(cfg, prompt, system=None, schema=None, tools=""):
     system, schema = system or CLAUDE_SYSTEM, schema or CLAUDE_SCHEMA
     exe = shutil.which(cfg["claude_bin"])
     if not exe:
-        raise RuntimeError(f"không tìm thấy lệnh '{cfg['claude_bin']}'")
+        raise RuntimeError(f"command '{cfg['claude_bin']}' not found")
     cmd = [exe, "-p", "--model", cfg["claude_model"], "--output-format", "json",
            "--json-schema", json.dumps(schema), "--tools", tools, "--strict-mcp-config",
            "--no-session-persistence", "--system-prompt", system]
@@ -487,9 +486,9 @@ def ask_claude(cfg, prompt, system=None, schema=None, tools=""):
     try:
         data = json.loads(r.stdout[r.stdout.index("{"):r.stdout.rindex("}") + 1])
     except ValueError:
-        raise RuntimeError(f"CLI trả về không phải JSON (mã {r.returncode})") from None
+        raise RuntimeError(f"CLI output is not JSON (exit {r.returncode})") from None
     if r.returncode or data.get("is_error"):
-        raise RuntimeError(str(data.get("result", ""))[:120] or f"mã thoát {r.returncode}")
+        raise RuntimeError(str(data.get("result", ""))[:120] or f"exit code {r.returncode}")
     ans = data.get("structured_output")
     return ans if isinstance(ans, dict) else json.loads(data["result"])
 
@@ -498,13 +497,13 @@ def check_view(ans, last):
     """Validate Claude's answer against the last 4h close; raises ValueError when unusable."""
     trend, inv = ans.get("trend"), ans.get("invalidation_4h_close")
     if trend not in ("up", "down", "unclear"):
-        raise ValueError(f"trend lạ: {trend!r}")
+        raise ValueError(f"unknown trend: {trend!r}")
     if trend == "unclear":
         inv = None
     elif isinstance(inv, bool) or not isinstance(inv, (int, float)):
-        raise ValueError("thiếu mốc vô hiệu")
+        raise ValueError("missing invalidation")
     elif not (last < inv <= last * 1.3 if trend == "down" else last * 0.7 <= inv < last):
-        raise ValueError(f"mốc vô hiệu {inv} sai phía so với giá {last}")
+        raise ValueError(f"invalidation {inv} is on the wrong side of price {last}")
     return {"trend": trend, "invalidation": inv, "trend_4h": ans.get("trend_4h"),
             "trend_1d": ans.get("trend_1d"), "count_4h": str(ans.get("count_4h", ""))[:300],
             "count_1d": str(ans.get("count_1d", ""))[:300], "confidence": ans.get("confidence"),
@@ -529,17 +528,17 @@ def refresh_trend(cfg, db, b4, b1, now, send):
             fresh = prev and prev.get("source") == "claude" and \
                 now - prev["ts"] < cfg["trend_max_age_hours"] * 3600
             once_a_day(cfg, db, "last_claude_notice",
-                       f"KV bot: không lấy được phân tích từ Claude CLI ({str(e)[:100]}). "
-                       + ("Tạm giữ nhận định cũ." if fresh else "Tạm dùng cấu trúc đỉnh/đáy."))
+                       f"KV bot: no analysis from the Claude CLI ({str(e)[:100]}). "
+                       + ("Keeping the previous view." if fresh else "Using swing structure for now."))
             if fresh:
                 return prev
     view = view or swing_view(b4, b1, cfg)
     view["ts"] = int(now)
     if not prev or (prev["trend"], prev["invalidation"]) != (view["trend"], view["invalidation"]):
-        side = "trên" if view["trend"] == "down" else "dưới"
-        tail = f" · vô hiệu khi nến 4h đóng {side} {fmt(view['invalidation'])}" \
+        side = "above" if view["trend"] == "down" else "below"
+        tail = f" · invalid on a 4h close {side} {fmt(view['invalidation'])}" \
             if view["invalidation"] is not None else ""
-        send(cfg, f"Xu hướng ({view['source']}): {prev['trend'] if prev else '—'} → {view['trend']}"
+        send(cfg, f"Trend ({view['source']}): {prev['trend'] if prev else '—'} → {view['trend']}"
                   f"{tail} · 1d {view['trend_1d']}, 4h {view['trend_4h']} · {view['reason']}")
     meta_set(db, "trend_view", json.dumps(view, ensure_ascii=False))
     return view
@@ -569,7 +568,7 @@ def big_events(events):
             t = ts_of(ev["time_utc"])
         except Exception:                                        # noqa: BLE001
             continue                                             # reported by config_problems
-        yield t, t + (90 if ev.get("fomc") else 60) * 60, str(ev.get("name", "tin")), ev
+        yield t, t + (90 if ev.get("fomc") else 60) * 60, str(ev.get("name", "news")), ev
 
 
 def quiet(ts, cfg):
@@ -616,17 +615,17 @@ def resolve(rec, bars, cfg):
             continue
         now = iso(close_ts)
         hit_tp = l <= st["tp"] if short else h >= st["tp"]
-        if st["status"] == "cho_khop":
+        if st["status"] == "pending":
             reached = h >= st["entry"] if short else l <= st["entry"]
             if reached:
-                st["status"], st["fill_time"] = "dang_chay", now
+                st["status"], st["fill_time"] = "active", now
             elif hit_tp:
-                st["status"], st["close_time"] = "lo", now
+                st["status"], st["close_time"] = "missed", now
                 break
             elif close_ts - st["signal_ts"] >= cfg["expiry_hours"] * 3600:
-                st["status"], st["close_time"] = "het_han", now
+                st["status"], st["close_time"] = "expired", now
                 break
-        if st["status"] == "dang_chay":
+        if st["status"] == "active":
             if now < st["fill_time"]:
                 continue
             hit_sl = h >= st["sl"] if short else l <= st["sl"]
@@ -658,7 +657,7 @@ def stats(db):
 
 def book_line(db):
     n, pct, tot, _ = stats(db)
-    return f"Sổ {n} lệnh, {pct}%, {'+' if tot >= 0 else '−'}{fmt(abs(tot), 1)}R"
+    return f"Book {n} trades, {pct}% win, {'+' if tot >= 0 else '−'}{fmt(abs(tot), 1)}R"
 
 
 # ----------------------------------------------------------------- telegram
@@ -702,7 +701,7 @@ def tg_api(cfg, method, wait=0):
                          params={"timeout": wait} if wait else None, timeout=15 + wait)
         data = r.json()
     except requests.RequestException as e:
-        return False, f"lỗi mạng ({type(e).__name__})"
+        return False, f"network error ({type(e).__name__})"
     except ValueError:
         return False, f"HTTP {r.status_code}"
     return bool(data.get("ok")), data.get("result") if data.get("ok") else data.get("description", "?")
@@ -723,34 +722,34 @@ def telegram_chats(updates):
 def telegram_test(cfg):
     """Check the token, find the chat id if it is missing, send a test message."""
     if not cfg["telegram_token"]:
-        print("Chưa có token. Tạo bot bằng @BotFather (lệnh /newbot), rồi điền token vào "
-              "telegram_token trong config.json hoặc đặt biến môi trường TELEGRAM_TOKEN.")
+        print("No token yet. Create a bot with @BotFather (/newbot), then put the token in "
+              "telegram_token in config.json or set the TELEGRAM_TOKEN environment variable.")
         return 1
     ok, me = tg_api(cfg, "getMe")
     if not ok:
-        print(f"Token không dùng được: {me}")
+        print(f"Token rejected: {me}")
         return 1
-    print(f"Token hợp lệ: bot @{me.get('username')}")
+    print(f"Token OK: bot @{me.get('username')}")
     if not cfg["telegram_chat_id"]:
         ok, updates = tg_api(cfg, "getUpdates")
         chats = telegram_chats(updates) if ok else {}
         if ok and not chats:                             # wait for the user to write now
-            print(f"Đang chờ tin nhắn tới @{me.get('username')} trong 60 giây: hãy nhắn /start "
-                  f"cho bot ngay bây giờ (trong nhóm: /start@{me.get('username')})...", flush=True)
+            print(f"Waiting 60 seconds for a message to @{me.get('username')}: send /start "
+                  f"to the bot now (in a group: /start@{me.get('username')})...", flush=True)
             for _ in range(2):
                 ok, updates = tg_api(cfg, "getUpdates", wait=30)
                 chats = telegram_chats(updates) if ok else {}
                 if chats or not ok:
                     break
         if not ok:
-            print(f"Không đọc được tin nhắn gửi tới bot: {updates}")
+            print(f"Could not read the bot's messages: {updates}")
             return 1
         if not chats:
-            print(f"Vẫn chưa thấy tin nào. Kiểm tra bạn nhắn đúng bot @{me.get('username')} và không "
-                  f"có chương trình nào khác đang dùng chung token này, rồi chạy lại.")
+            print(f"Still no message. Check you wrote to @{me.get('username')} and that no other "
+                  f"program is using this token, then run again.")
             return 1
         if len(chats) > 1:
-            print("Có nhiều cuộc trò chuyện, hãy điền một id vào telegram_chat_id trong config.json:")
+            print("Several chats found, put one id into telegram_chat_id in config.json:")
             for cid, name in chats.items():
                 print(f"  {cid}  {name}")
             return 1
@@ -763,13 +762,13 @@ def telegram_test(cfg):
             with open(cfg["_path"], "w", encoding="utf-8") as f:
                 f.write(json.dumps(raw, indent=2, ensure_ascii=False) + "\n")
             os.chmod(cfg["_path"], 0o600)
-            print(f"Đã ghi telegram_chat_id = {cid} ({name}) vào {cfg['_path']}")
+            print(f"Wrote telegram_chat_id = {cid} ({name}) to {cfg['_path']}")
         else:
-            print(f"Chat id: {cid} ({name}). Hãy đặt TELEGRAM_CHAT_ID={cid}")
-    if telegram(cfg, f"KV bot: kết nối Telegram thành công ({cfg['symbol']}, chỉ báo tín hiệu)."):
-        print("Đã gửi tin thử. Kiểm tra Telegram.")
+            print(f"Chat id: {cid} ({name}). Set TELEGRAM_CHAT_ID={cid}")
+    if telegram(cfg, f"KV bot: Telegram is connected ({cfg['symbol']}, signals only)."):
+        print("Test message sent. Check Telegram.")
         return 0
-    print("Gửi tin thử thất bại, xem dòng lỗi phía trên (thường do chat id sai hoặc chưa nhắn /start).")
+    print("Test message failed, see the error above (usually a wrong chat id or no /start yet).")
     return 1
 
 
@@ -793,7 +792,7 @@ def flush_outbox(cfg, db):
     if not tg_ready(cfg):
         return
     for row in db.execute("SELECT id, text FROM outbox ORDER BY id").fetchall():
-        if not telegram(cfg, "[gửi lại] " + row["text"]):
+        if not telegram(cfg, "[resent] " + row["text"]):
             return
         db.execute("DELETE FROM outbox WHERE id=?", (row["id"],))
         db.commit()
@@ -847,7 +846,7 @@ def clean_events(items, now):
         except Exception:                                        # noqa: BLE001
             continue
         if now - 3600 <= t <= now + 4 * 86400 and 1 <= imp <= 3:
-            out.append({"name": str(ev.get("name", "tin"))[:60], "time_utc": iso(t), "importance": imp,
+            out.append({"name": str(ev.get("name", "news"))[:60], "time_utc": iso(t), "importance": imp,
                         "fomc": bool(ev.get("fomc")), "forecast": str(ev.get("forecast", ""))[:120],
                         "previous": str(ev.get("previous", ""))[:120]})
     return sorted(out, key=lambda e: e["time_utc"])
@@ -867,16 +866,16 @@ def refresh_calendar(cfg, db, now, send):
     except Exception as e:                                       # noqa: BLE001
         log.error("calendar failed: %s", e)
         once_a_day(cfg, db, "last_calendar_notice",
-                   f"KV bot: không lấy được lịch tin từ Claude CLI ({str(e)[:100]}). Giữ lịch cũ.")
+                   f"KV bot: no news calendar from the Claude CLI ({str(e)[:100]}). Keeping the old one.")
         return
     old = {(e["name"], e["time_utc"]) for e in auto_events(db) if e["importance"] >= 3}
     big = [e for e in events if e["importance"] >= 3]
     meta_set(db, "auto_events", json.dumps({"ts": int(now), "events": events}, ensure_ascii=False))
     if {(e["name"], e["time_utc"]) for e in big} != old:
-        lines = [f"• {e['name']} · {vn_time(ts_of(e['time_utc']))}"
-                 + (f" · dự báo {e['forecast']}" if e["forecast"] else "")
-                 + (f" · kỳ trước {e['previous']}" if e["previous"] else "") for e in big]
-        send(cfg, "Lịch tin mức 3 trong 72 giờ tới:\n" + ("\n".join(lines) if lines else "không có"))
+        lines = [f"• {e['name']} · {local_time(ts_of(e['time_utc']))}"
+                 + (f" · forecast {e['forecast']}" if e["forecast"] else "")
+                 + (f" · previous {e['previous']}" if e["previous"] else "") for e in big]
+        send(cfg, "Level-3 news in the next 72 hours (UTC+7):\n" + ("\n".join(lines) if lines else "none"))
 
 
 def news_followup(cfg, db, now, send):
@@ -887,16 +886,16 @@ def news_followup(cfg, db, now, send):
         st = state.setdefault(f"{name}|{int(t)}", {"t": int(t)})
         if t - QUIET_BEFORE <= now < t and not st.get("pre"):
             st["pre"] = 1
-            send(cfg, f"Sắp có tin {name} lúc {vn_time(t)}"
-                      + (f" (dự báo {ev['forecast']})" if ev.get("forecast") else "")
-                      + f". Bot ngừng báo tín hiệu tới {vn_time(end, '%H:%M')}.")
+            send(cfg, f"{name} is due at {local_time(t)}"
+                      + (f" (forecast {ev['forecast']})" if ev.get("forecast") else "")
+                      + f". No signals until {local_time(end, '%H:%M')}.")
         due = (t + RESULT_DELAY <= now <= t + 7200 and not st.get("done")
                and st.get("tries", 0) < RESULT_TRIES)
         if due and cfg["events_source"] == "claude":
             st["tries"] = st.get("tries", 0) + 1
             prompt = (f"Now is {iso(now)}. The release '{name}' was scheduled for {iso(t)}. Search the "
                       f"web for the published result. released = false if the figures are not out "
-                      f"yet. actual, forecast, previous: short figures. summary: Vietnamese, at most "
+                      f"yet. actual, forecast, previous: short figures. summary: English, at most "
                       f"300 characters, what the number means for the dollar, yields and Bitcoin.")
             try:
                 ans = ask_claude(cfg, prompt, NEWS_SYSTEM, RESULT_SCHEMA, "WebSearch")
@@ -905,13 +904,13 @@ def news_followup(cfg, db, now, send):
                 ans = {}
             if ans.get("released") and str(ans.get("actual", "")).strip():
                 st["done"] = 1
-                send(cfg, f"Tin {name} ({vn_time(t)}): thực tế {str(ans['actual'])[:80]}"
-                          f" · dự báo {str(ans.get('forecast', ''))[:80] or '—'}"
-                          f" · kỳ trước {str(ans.get('previous', ''))[:80] or '—'}\n"
+                send(cfg, f"{name} ({local_time(t)}): actual {str(ans['actual'])[:80]}"
+                          f" · forecast {str(ans.get('forecast', ''))[:80] or '—'}"
+                          f" · previous {str(ans.get('previous', ''))[:80] or '—'}\n"
                           f"{str(ans.get('summary', ''))[:300]}")
             elif st["tries"] >= RESULT_TRIES:
-                send(cfg, f"Tin {name} ({vn_time(t)}): chưa tìm được số liệu "
-                          f"sau {RESULT_TRIES} lần thử.")
+                send(cfg, f"{name} ({local_time(t)}): no figures found "
+                          f"after {RESULT_TRIES} tries.")
     new = json.dumps(state, ensure_ascii=False)
     if new != raw:
         meta_set(db, "news_state", new)
@@ -926,8 +925,8 @@ def next_news_wake(cfg, now, limit):
 
 
 # ----------------------------------------------------------------- chart
-TREND_VN = {"down": "4h giảm", "up": "4h tăng", "unclear": "4h chưa rõ"}
-STATUS_VN = {"cho_khop": "chờ khớp", "dang_chay": "đang chạy"}
+TREND_TEXT = {"down": "4h down", "up": "4h up", "unclear": "4h unclear"}
+STATUS_TEXT = {"pending": "pending", "active": "active"}
 
 
 NEWS_AHEAD = 12 * 3600                                  # news this far ahead is drawn
@@ -951,16 +950,16 @@ def chart_data(cfg, db, bars, trend):
     rec = db.execute("SELECT * FROM signals WHERE status IN (?,?) "
                      "ORDER BY signal_ts DESC LIMIT 1", OPEN).fetchone()
     now = win[-1][0] + M15
-    d = {"bars": win[off:], "kv": kv, "zones": zs, "status": "ĐỨNG NGOÀI",
+    d = {"bars": win[off:], "kv": kv, "zones": zs, "status": "STAND ASIDE",
          "title": f"{cfg['symbol']} M15 · Key Volume",
-         "footer": f"Số trên cột = khối lượng so với trung bình 20 nến (≥ {fmt(cfg['kv_ratio'], 1)}x "
-                   f"là Key Volume). Không phải lời khuyên đầu tư."}
+         "footer": f"Number on a bar = volume vs the 20-candle average (≥ {fmt(cfg['kv_ratio'], 1)}x "
+                   f"is Key Volume). Times in UTC+7. Not investment advice."}
     if rec:
-        d["status"] = f"{rec['side'].upper()} {STATUS_VN[rec['status']]}"
+        d["status"] = f"{rec['side'].upper()} {STATUS_TEXT[rec['status']]}"
         d.update(entry=rec["entry"], sl=rec["sl"], tp=rec["tp"], side=rec["side"])
         at = [k for k in range(s.n) if s.t[k] + M15 == rec["signal_ts"]]
         d["sfp_x"] = at[0] - off if at else None
-    d["subtitle"] = f"{d['status']} · {TREND_VN.get(trend, trend)} · {vn_time(now)}"
+    d["subtitle"] = f"{d['status']} · {TREND_TEXT.get(trend, trend)} · {local_time(now)}"
     nxt, t0, d["news"] = [], win[off][0], []
     for t, end, name, _ in big_events(cfg["events"]):
         start = t - QUIET_BEFORE
@@ -968,10 +967,10 @@ def chart_data(cfg, db, bars, trend):
             nxt.append((t, name))
         if end > t0 and start <= now + NEWS_AHEAD:               # quiet window on the chart
             d["news"].append({"x0": (start - t0) / M15, "x": (t - t0) / M15,
-                              "x1": (end - t0) / M15, "label": f"{name} {vn_time(t, '%H:%M')}"})
+                              "x1": (end - t0) / M15, "label": f"{name} {local_time(t, '%H:%M')}"})
     if nxt:
         t, name = min(nxt)
-        d["note"] = f"Chờ {name} {vn_time(t)}"
+        d["note"] = f"Waiting for {name} {local_time(t)}"
     return d
 
 
@@ -989,7 +988,7 @@ def send_chart(cfg, db, bars, trend, caption):
             return telegram_photo(cfg, draw_chart(cfg, db, bars, trend, os.path.join(tmp, "kv.png")),
                                   caption)
     except ImportError:
-        log.warning("chưa cài matplotlib: bỏ qua ảnh chart (pip install -r requirements.txt)")
+        log.warning("matplotlib is not installed: chart skipped (pip install -r requirements.txt)")
     except Exception as e:                                       # noqa: BLE001
         log.error("chart failed: %s: %s", type(e).__name__, e)
     return False
@@ -1012,9 +1011,9 @@ def effective_trend(cfg, db, bars4h, send):
         for b in bars4h:
             if b[0] >= st["since"] and (b[4] > inv if trend == "down" else b[4] < inv):
                 st["broken"] = True
-                send(cfg, f"KV bot: nến 4h đóng {fmt(b[4])}, vượt mốc vô hiệu {fmt(inv)}. "
-                          f"Xu hướng chuyển sang chưa rõ, bot ngừng báo tín hiệu cho tới khi "
-                          f"bạn sửa trend hoặc invalidation_4h_close trong config.json.")
+                send(cfg, f"KV bot: a 4h candle closed at {fmt(b[4])}, beyond the invalidation "
+                          f"{fmt(inv)}. Trend is now unclear: no signals until the trend or "
+                          f"invalidation_4h_close changes.")
                 break
     new = json.dumps(st)
     if new != raw:
@@ -1037,8 +1036,8 @@ def reject_reason(cfg, db, st):
         if ts - ts_of(r["close_time"]) <= cfg["repeat_hours"] * 3600 and \
                 abs(r["entry"] - st["entry"]) / r["entry"] * 100 <= cfg["repeat_pct"]:
             return "repeat"
-    live = [r for r in db.execute("SELECT signal_ts FROM signals WHERE status NOT IN ('lo','het_han')")
-            if vn_day(r["signal_ts"]) == vn_day(ts)]
+    live = [r for r in db.execute("SELECT signal_ts FROM signals WHERE status NOT IN ('missed','expired')")
+            if local_day(r["signal_ts"]) == local_day(ts)]
     if len(live) >= cfg["max_per_day"]:
         return "max/day"
     return None
@@ -1076,7 +1075,7 @@ def run_pass(cfg, db, bars, bars4h, send=notify, j=None, tag=""):
                        "zone": f"{st['level_label']} {fmt(st['level'])}",
                        "entry_lo": round(st["entry_lo"], 2), "entry_hi": round(st["entry_hi"], 2),
                        "entry": round(st["entry"], 2), "sl": round(st["sl"], 2), "tp": round(st["tp"], 2),
-                       "rr_planned": st["rr"], "status": "cho_khop", "fill_time": None,
+                       "rr_planned": st["rr"], "status": "pending", "fill_time": None,
                        "close_time": None, "result_r": None, "trend": trend,
                        "price_at_signal": st["price"], "kv_ratio": st["kv_ratio"]}
                 save(db, rec)
@@ -1091,14 +1090,14 @@ def run_pass(cfg, db, bars, bars4h, send=notify, j=None, tag=""):
             lines.append(f"TP +{fmt(r['result_r'], 2)}R · {name} · {book_line(db)}")
         elif r["status"] == "sl":
             lines.append(f"SL −1R · {name} · {book_line(db)}")
-        elif r["status"] == "lo":
-            lines.append(f"Huỷ lệnh chờ · {name} · giá chạm TP trước khi khớp")
+        elif r["status"] == "missed":
+            lines.append(f"Cancelled · {name} · price reached TP before the fill")
         else:
-            lines.append(f"Huỷ lệnh chờ · {name} · hết hạn {cfg['expiry_hours']}h chưa khớp")
+            lines.append(f"Cancelled · {name} · not filled within {cfg['expiry_hours']}h")
     for r in opened:
         lines.append(f"{r['side'].upper()} {cfg['symbol'][:-4]} {fmt(r['entry'])} "
-                     f"(vùng {fmt(r['entry_lo'])}–{fmt(r['entry_hi'])}) · SL {fmt(r['sl'])} · "
-                     f"TP {fmt(r['tp'])} · R/R {fmt(r['rr_planned'], 1)} · chờ khớp")
+                     f"(zone {fmt(r['entry_lo'])}–{fmt(r['entry_hi'])}) · SL {fmt(r['sl'])} · "
+                     f"TP {fmt(r['tp'])} · R/R {fmt(r['rr_planned'], 1)} · pending")
     if lines:
         send(cfg, tag + "\n".join(lines))
     return trend, opened, closed
@@ -1107,7 +1106,7 @@ def run_pass(cfg, db, bars, bars4h, send=notify, j=None, tag=""):
 # ----------------------------------------------------------------- modes
 def once_a_day(cfg, db, key, text):
     """Send `text` at most once per UTC+7 day for this key."""
-    today = str(vn_day(time.time()))
+    today = str(local_day(time.time()))
     if meta_get(db, key) == today:
         return False
     meta_set(db, key, today)
@@ -1121,8 +1120,8 @@ def report_config(cfg, db, problems):
     if text == meta_get(db, "cfg_error", ""):
         return
     meta_set(db, "cfg_error", text)
-    notify(cfg, f"KV bot: config.json có lỗi – {text}" if text
-           else "KV bot: config.json đã đọc lại bình thường", db)
+    notify(cfg, f"KV bot: config.json has problems – {text}" if text
+           else "KV bot: config.json is valid again", db)
 
 
 def reload_config(cfg, db):
@@ -1131,7 +1130,7 @@ def reload_config(cfg, db):
         new = load_config(cfg["_path"])
         problems = config_problems(new)
     except Exception as e:                                       # noqa: BLE001
-        new, problems = None, [f"không đọc được file ({e}), đang giữ cấu hình cũ"]
+        new, problems = None, [f"cannot read the file ({e}), keeping the previous config"]
     report_config(cfg, db, problems)
     if new is not None and not problems:
         cfg.clear()
@@ -1142,19 +1141,19 @@ def housekeeping(cfg, db, trend, bars=None):
     """Daily alive message and a warning when no level-3 event is left in the calendar."""
     now = time.time()
     hb = cfg["heartbeat_hour"]
-    if hb is not None and 0 <= hb <= int(vn_time(now, "%H")):
+    if hb is not None and 0 <= hb <= int(local_time(now, "%H")):
         opn = stats(db)[3]
         if once_a_day(cfg, db, "last_heartbeat",
-                      f"KV bot đang chạy · xu hướng {trend} · {book_line(db)} · {opn} lệnh mở") and bars:
-            send_chart(cfg, db, bars, trend, f"{cfg['symbol']} M15 · {TREND_VN.get(trend, trend)}")
+                      f"KV bot is running · trend {trend} · {book_line(db)} · {opn} open") and bars:
+            send_chart(cfg, db, bars, trend, f"{cfg['symbol']} M15 · {TREND_TEXT.get(trend, trend)}")
     if cfg["events_source"] == "claude":                  # the calendar is looked up for us
         return
     future = any(t > now for t, *_ in big_events(cfg["events"]))
     flag = meta_get(db, "events_empty", "0")
     if not future and flag != "1":
         meta_set(db, "events_empty", "1")
-        notify(cfg, "KV bot: lịch tin mức 3 đã hết, khung im lặng đang tắt. "
-                    "Hãy cập nhật events trong config.json.", db)
+        notify(cfg, "KV bot: no level-3 news left, the quiet window is off. "
+                    "Update events in config.json.", db)
     elif future and flag == "1":
         meta_set(db, "events_empty", "0")
 
@@ -1173,7 +1172,7 @@ def once(cfg, db):
         bars1d = fetch_klines(cfg["symbol"], "1d", 200, now) if first or due else None
     except Exception as e:                                       # noqa: BLE001
         log.error("data failure: %s", e)
-        once_a_day(cfg, db, "last_failure_notice", "KV bot: không lấy được dữ liệu giá")
+        once_a_day(cfg, db, "last_failure_notice", "KV bot: cannot fetch price data")
         return
     last = int(meta_get(db, "last_bar", 0))
     todo = [j for j in range(len(bars)) if bars[j][0] > last]
@@ -1189,13 +1188,13 @@ def once(cfg, db):
     new = done = 0
     for j in todo:
         late = j < len(bars) - 1
-        when = vn_time(bars[j][0] + M15, "%H:%M")
+        when = local_time(bars[j][0] + M15, "%H:%M")
         trend, a, b = run_pass(run, db, bars, bars4h, send=send,
-                               j=j, tag=f"[bù nến {when}] " if late else "")
+                               j=j, tag=f"[catch-up {when}] " if late else "")
         meta_set(db, "last_bar", bars[j][0])
         new, done = new + len(a), done + len(b)
     if new:                                               # picture of the new setup
-        send_chart(run, db, bars, trend, f"{cfg['symbol']} M15 · tín hiệu mới")
+        send_chart(run, db, bars, trend, f"{cfg['symbol']} M15 · new signal")
     if due and not first:                                 # after the signals: it can be slow
         refresh_trend(cfg, db, bars4h, bars1d, now, send)
     if cfg["events_source"] == "claude" and \
@@ -1205,7 +1204,7 @@ def once(cfg, db):
     news_followup(run, db, time.time(), send)
     housekeeping(run, db, trend, bars)
     n, pct, tot, opn = stats(db)
-    log.info("%s close %s · trend %s · bars %d · new %d · closed %d · sổ %d đóng %d%% %+.2fR %d mở",
+    log.info("%s close %s · trend %s · bars %d · new %d · closed %d · book %d closed %d%% %+.2fR %d open",
              iso(bars[-1][0] + M15), fmt(bars[-1][4]), trend, len(todo), new, done, n, pct, tot, opn)
 
 
@@ -1218,7 +1217,7 @@ def loop(cfg, db):
         except Exception as e:                           # noqa: BLE001
             log.exception("pass failed")
             once_a_day(cfg, db, "last_crash_notice",
-                       f"KV bot: lượt chạy bị lỗi ({type(e).__name__}), xem log")
+                       f"KV bot: a pass failed ({type(e).__name__}), see the log")
         now = time.time()
         nxt = (int(now) // M15 + 1) * M15 + 20          # 20 s after each 15m close
         nxt = next_news_wake(run_cfg(cfg, db, now), now, nxt)   # or just after level-3 news
@@ -1267,7 +1266,7 @@ def main():
         return telegram_test(cfg)
     db = open_db(cfg["db_path"])
     if not tg_ready(cfg):
-        log.warning("Telegram chưa cấu hình: tín hiệu chỉ ghi ra log")
+        log.warning("Telegram is not configured: signals go to the log only")
     report_config(cfg, db, config_problems(cfg))
     if a.chart:
         now = int(time.time())
