@@ -95,6 +95,9 @@ DEFAULTS = {
     "repeat_hours": 6,
     "repeat_pct": 0.3,
     "expiry_hours": 24,
+    "fee_maker_pct": 0.0,            # limit entry and TP fee, % of price; 0 = gross R
+    "fee_taker_pct": 0.0,            # stop-loss fee, % of price
+    "slippage_pct": 0.0,             # extra loss on the stop fill, % of price
     "catchup_bars": 16,              # missed 15m candles replayed on the next pass
     "heartbeat_hour": 8,             # UTC+7 hour of the daily "alive" message, -1 = off
     "events_source": "manual",       # manual | claude (calendar and results by web search)
@@ -1100,6 +1103,13 @@ def meta_set(db, k, v):
     db.commit()
 
 
+def cost_r(st, cfg, stop):
+    """Round-trip fees (and stop slippage) in R."""
+    risk = abs(st["sl"] - st["entry"]) / st["entry"] * 100
+    pct = cfg["fee_maker_pct"] + (cfg["fee_taker_pct"] + cfg["slippage_pct"] if stop else cfg["fee_maker_pct"])
+    return pct / risk if risk else 0.0
+
+
 def resolve(rec, bars, cfg):
     """Advance one record through closed bars after its signal."""
     st = dict(rec)
@@ -1126,10 +1136,11 @@ def resolve(rec, bars, cfg):
                 continue
             hit_sl = h >= st["sl"] if short else l <= st["sl"]
             if hit_sl:
-                st.update(status="sl", result_r=-1.0, close_time=now)
+                st.update(status="sl", result_r=round(-1 - cost_r(st, cfg, True), 3), close_time=now)
                 break
             if hit_tp and now > st["fill_time"]:        # order unknown inside the fill bar
-                st.update(status="tp", result_r=st["rr_planned"], close_time=now)
+                st.update(status="tp", result_r=round(st["rr_planned"] - cost_r(st, cfg, False), 3),
+                          close_time=now)
                 break
     return st
 

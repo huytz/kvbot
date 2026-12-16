@@ -31,6 +31,7 @@ Linux: `kvbot.service` (systemd). Docker: `docker build -t kvbot . && docker run
 |---|---|
 | `trend` | `down` / `up` / `unclear`, or `auto`: the local `claude` CLI gives an Elliott view of 1d and 4h, and names chart patterns (flags, pennants, head and shoulders, cup and handle, double tops, triangles, wedges); the bot scores every reading on price and volume rules, keeps the best and draws it on 4h with entry, stop and target computed from the candles |
 | `pattern_filter`, `pattern_min_score` | a confirmed chart pattern scoring at least 60 blocks 15m signals against it (default on) |
+| `fee_maker_pct`, `fee_taker_pct`, `slippage_pct` | costs taken off every result in R: maker fee on the limit entry and TP, taker fee plus slippage on the stop (default 0 = gross R) |
 | `invalidation_4h_close` | a 4h close beyond it stops signals; `null` = off |
 | `events` | macro calendar (UTC); level 3 silences the bot from 60 min before to 60 min after |
 | `events_source` | `claude`: calendar and published figures looked up on the web |

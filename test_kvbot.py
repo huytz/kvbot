@@ -152,6 +152,12 @@ class SkippedTest(unittest.TestCase):
         st = kv.resolve(short_rec(signal_ts=T0 + kv.M15), [bar(0, 100.5, 95), bar(1, 100.5, 99)], CFG)
         self.assertEqual(st["status"], "active")
 
+    def test_fees_come_off_the_result(self):
+        cfg = dict(CFG, fee_maker_pct=0.02, fee_taker_pct=0.05, slippage_pct=0.03)
+        tp = kv.resolve(short_rec(), [bar(0, 100.5, 99), bar(1, 99, 95.5)], cfg)
+        sl = kv.resolve(short_rec(), [bar(0, 102.5, 99)], cfg)
+        self.assertEqual((tp["result_r"], sl["result_r"]), (1.98, -1.05))
+
     def test_metrics_drawdown(self):
         rows = [{"status": s, "result_r": r, "close_time": str(i)} for i, (s, r) in
                 enumerate([("tp", 2.0), ("sl", -1.0), ("sl", -1.0), ("tp", 3.0), ("expired", None)])]
