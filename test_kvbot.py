@@ -179,6 +179,51 @@ class SkippedTest(unittest.TestCase):
         self.assertIn("skip:volume", kv.filters_report(db))
 
 
+def walk(n=1200, seed=1):
+    """Synthetic 4h candles: noisy random walk with slow swings."""
+    import math
+    import random
+    rnd, p, out = random.Random(seed), 100.0, []
+    for i in range(n):
+        o = p
+        p = max(1.0, p * (1 + 0.004 * math.sin(i / 60) + rnd.gauss(0, 0.012)))
+        out.append((T0 + i * kv.H4, o, max(o, p) * (1 + rnd.random() * 0.004),
+                    min(o, p) * (1 - rnd.random() * 0.004), p, 1.0))
+    return out
+
+
+class PullbackTest(unittest.TestCase):
+    def test_live_passes_match_the_backtest(self):
+        bars, db = walk(), kv.open_db(":memory:")
+        cfg = dict(CFG, fee_taker_pct=0.05, slippage_pct=0.02)
+        kv.meta_set(db, "pb_last_X", bars[kv.pb.WARMUP - 1][0])
+        msgs = []
+        for k in range(kv.pb.WARMUP, len(bars)):
+            msgs += kv.pb_symbol(cfg, db, "X", bars[:k + 1])
+        live = [(r["entry_ts"], r["side"], round(r["result_r"], 3)) for r in
+                db.execute("SELECT * FROM pullback WHERE status='closed' ORDER BY entry_ts")]
+        back = [(t, s, round(r, 3)) for t, s, r in kv.pb.backtest("X", bars, kv.pb_cost(cfg))]
+        self.assertGreater(len(back), 5)
+        self.assertEqual(live, back)
+        self.assertTrue(any("closed" in m for m in msgs) and any("entry" in m for m in msgs))
+        self.assertLessEqual(db.execute("SELECT COUNT(*) FROM pullback WHERE status='open'").fetchone()[0], 1)
+
+    def test_pass_runs_once_per_4h_close(self):
+        bars, db, sent = walk(), kv.open_db(":memory:"), []
+        now = bars[-1][0] + kv.H4 + 60
+        cfg = dict(CFG, pullback_symbols=["AAAUSDT", "BBBUSDT"])
+        with mock.patch.object(kv, "fetch_klines", return_value=bars) as f:
+            kv.pullback_pass(cfg, db, now, lambda c, t: sent.append(t))
+            kv.pullback_pass(cfg, db, now + 900, lambda c, t: sent.append(t))
+        self.assertEqual(f.call_count, 2)                     # two symbols, first pass only
+        self.assertEqual(kv.meta_get(db, "pb_checked"), str(bars[-1][0]))
+        self.assertTrue(kv.meta_get(db, "pb_last_AAAUSDT") and kv.meta_get(db, "pb_last_BBBUSDT"))
+
+    def test_bad_symbols_are_reported(self):
+        self.assertTrue(kv.config_problems(dict(CFG, pullback_symbols="BTCUSDT")))
+        self.assertFalse(kv.config_problems(dict(CFG)))
+
+
 class SampleDataTest(unittest.TestCase):
     def setUp(self):
         self.bars = kv.read_csv(os.path.join(HERE, "sample_m15.csv"))

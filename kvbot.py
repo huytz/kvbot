@@ -54,6 +54,8 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
+import pullback as pb
+
 TZ = timezone(timedelta(hours=7))
 BASES = ["https://api.binance.com", "https://data-api.binance.vision"]
 M15 = 900
@@ -95,6 +97,8 @@ DEFAULTS = {
     "repeat_hours": 6,
     "repeat_pct": 0.3,
     "expiry_hours": 24,
+    "pullback": True,                # 4h EMA200 + RSI pullback signals (see pullback.py)
+    "pullback_symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
     "fee_maker_pct": 0.0,            # limit entry and TP fee, % of price; 0 = gross R
     "fee_taker_pct": 0.0,            # stop-loss fee, % of price
     "slippage_pct": 0.0,             # extra loss on the stop fill, % of price
@@ -160,6 +164,9 @@ def config_problems(cfg):
         out.append("invalidation_4h_close must be a number or null")
     if cfg["events_source"] not in ("manual", "claude"):
         out.append(f"events_source '{cfg['events_source']}' is not valid (manual / claude)")
+    syms = cfg["pullback_symbols"]
+    if not isinstance(syms, list) or not all(isinstance(s, str) and s.isalnum() for s in syms):
+        out.append("pullback_symbols must be a list of symbols like \"BTCUSDT\"")
     if not isinstance(cfg["events"], list):
         return out + ["events must be a list"]
     for ev in cfg["events"]:
@@ -1083,7 +1090,11 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT);
 CREATE TABLE IF NOT EXISTS views(
  ts INTEGER PRIMARY KEY, source TEXT, trend TEXT, invalidation REAL, confidence REAL,
- price REAL, swing_trend TEXT, reason TEXT);"""
+ price REAL, swing_trend TEXT, reason TEXT);
+CREATE TABLE IF NOT EXISTS pullback(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, side TEXT, entry_ts INTEGER, entry REAL,
+ sl0 REAL, sl REAL, best REAL, last_ts INTEGER, sl_sent REAL, status TEXT,
+ exit REAL, exit_ts INTEGER, result_r REAL);"""
 
 
 def open_db(path):
@@ -1651,6 +1662,107 @@ def run_pass(cfg, db, bars, bars4h, send=notify, j=None, tag=""):
     return trend, opened, closed
 
 
+# ----------------------------------------------------------------- 4h pullback
+PB_COLS = ("symbol", "side", "entry_ts", "entry", "sl0", "sl", "best", "last_ts")
+
+
+def pb_cost(cfg):
+    """Market entry and stop exit: two taker fees plus stop slippage, % of price."""
+    return 2 * cfg["fee_taker_pct"] + cfg["slippage_pct"]
+
+
+def pb_line(pos, text):
+    name = pos["symbol"][:-4] if pos["symbol"].endswith("USDT") else pos["symbol"]
+    return f"4h pullback · {pos['side'].upper()} {name} · {text}"
+
+
+def pb_symbol(cfg, db, sym, bars, catchup=6):
+    """Advance one symbol through its newly closed 4h candles; returns message lines."""
+    ind, lines = pb.indicators(bars), []
+    key = "pb_last_" + sym
+    last = int(meta_get(db, key, 0))
+    todo = [j for j in range(len(bars)) if bars[j][0] > last][-(catchup if last else 1):]
+    row = db.execute("SELECT * FROM pullback WHERE symbol=? AND status='open'", (sym,)).fetchone()
+    pos = dict(row) if row else None
+    for j in todo:
+        if pos:
+            hit = pb.advance(pos, bars, ind, j) if pos["last_ts"] < bars[j][0] else None
+            if not hit:
+                continue
+            r = pb.result_r(pos, hit[1], pb_cost(cfg))
+            days = (bars[j][0] - pos["entry_ts"]) / D1
+            db.execute("UPDATE pullback SET status='closed', exit=?, exit_ts=?, result_r=?, sl=?, "
+                       "best=?, last_ts=? WHERE id=?", (hit[1], bars[j][0] + H4, round(r, 3),
+                                                         pos["sl"], pos["best"], pos["last_ts"], pos["id"]))
+            lines.append(pb_line(pos, f"closed {fmt(hit[1], 2 if hit[1] < 100 else 0)} · "
+                                      f"{r:+.2f}R · held {days:.1f} days"))
+            pos = None
+        s = pb.signal(bars, ind, j)
+        if s and s[1] != bars[j][4]:
+            pos = pb.open_pos(sym, bars, j, *s)
+            pos["sl_sent"] = pos["sl"]
+            cur = db.execute(f"INSERT INTO pullback({','.join(PB_COLS)}, sl_sent, status) "
+                             f"VALUES({','.join('?' * len(PB_COLS))}, ?, 'open')",
+                             [pos[k] for k in PB_COLS] + [pos["sl"]])
+            pos["id"] = cur.lastrowid
+            risk = abs(pos["entry"] - pos["sl"]) / pos["entry"] * 100
+            lines.append(pb_line(pos, f"entry {fmt(pos['entry'], 2 if pos['entry'] < 100 else 0)} · "
+                                      f"SL {fmt(pos['sl'], 2 if pos['sl'] < 100 else 0)} ({risk:.1f}%) · "
+                                      f"trailing 3×ATR, no TP"))
+    if pos and todo:
+        a = ind[2][todo[-1]] or 0
+        if abs(pos["sl"] - pos["sl_sent"]) >= 0.5 * a:          # tell only meaningful stop moves
+            lines.append(pb_line(pos, f"SL moved to {fmt(pos['sl'], 2 if pos['sl'] < 100 else 0)}"))
+            pos["sl_sent"] = pos["sl"]
+        db.execute("UPDATE pullback SET sl=?, best=?, last_ts=?, sl_sent=? WHERE id=?",
+                   (pos["sl"], pos["best"], pos["last_ts"], pos["sl_sent"], pos["id"]))
+    if todo:
+        meta_set(db, key, bars[todo[-1]][0])
+    db.commit()
+    return lines
+
+
+def pullback_pass(cfg, db, now, send):
+    """Once per 4h close: run the pullback strategy on every configured symbol."""
+    closed = (int(now) // H4 - 1) * H4                    # open time of the last closed 4h candle
+    if int(meta_get(db, "pb_checked", 0)) >= closed:
+        return
+    lines = []
+    for sym in cfg["pullback_symbols"]:
+        try:
+            lines += pb_symbol(cfg, db, sym, fetch_klines(sym, "4h", 999, now))
+        except Exception as e:                                   # noqa: BLE001
+            log.error("pullback %s failed: %s", sym, e)
+            return                                               # retry on the next pass
+    meta_set(db, "pb_checked", closed)
+    if lines:
+        send(cfg, "\n".join(lines) + "\n(signals only, not investment advice)")
+
+
+def pullback_report(db):
+    rows = db.execute("SELECT * FROM pullback ORDER BY entry_ts").fetchall()
+    out = [f"open  {r['symbol']:<9} {r['side']:<5} entry {fmt(r['entry'], 2)} SL {fmt(r['sl'], 2)} "
+           f"since {local_time(r['entry_ts'] + H4)}" for r in rows if r["status"] == "open"]
+    done = [{"status": "tp" if r["result_r"] > 0 else "sl", "result_r": r["result_r"],
+             "close_time": str(r["exit_ts"])} for r in rows if r["status"] == "closed"]
+    return "\n".join(out + [metrics_line("closed", done)])
+
+
+def pullback_replay(cfg, path, holdout=30):
+    """Backtest the pullback strategy on a CSV of 15m candles aggregated to 4h."""
+    bars = agg(read_csv(path), H4)
+    trades = pb.backtest(cfg["symbol"], bars, pb_cost(cfg))
+    rows = [{"status": "tp" if r > 0 else "sl", "result_r": r, "close_time": str(t), "t": t, "side": s}
+            for t, s, r in trades]
+    cut = bars[0][0] + (bars[-1][0] - bars[0][0]) * (100 - holdout) // 100
+    print(f"4h pullback · {iso(bars[0][0])} → {iso(bars[-1][0])} · costs {pb_cost(cfg):.2f}% per trade")
+    for name, sel in (("all", rows), ("tune", [r for r in rows if r["t"] < cut]),
+                      ("holdout", [r for r in rows if r["t"] >= cut]),
+                      ("long", [r for r in rows if r["side"] == "long"]),
+                      ("short", [r for r in rows if r["side"] == "short"])):
+        print("  " + metrics_line(name, sel))
+
+
 # ----------------------------------------------------------------- modes
 def once_a_day(cfg, db, key, text):
     """Send `text` at most once per UTC+7 day for this key."""
@@ -1756,6 +1868,8 @@ def once(cfg, db):
         new, done = new + len(a), done + len(b)
     if new:                                               # picture of the new setup
         send_chart(run, db, bars, trend, f"{cfg['symbol']} M15 · new signal")
+    if cfg["pullback"]:
+        pullback_pass(cfg, db, now, send)
     if due and not first:                                 # after the signals: it can be slow
         refresh_trend(cfg, db, bars4h, bars1d, now, send)
     if cfg["events_source"] == "claude" and \
@@ -1823,6 +1937,8 @@ def main():
     ap.add_argument("--replay", metavar="CSV")
     ap.add_argument("--holdout", type=int, default=30, metavar="PCT")
     ap.add_argument("--filters", action="store_true")
+    ap.add_argument("--pullback", action="store_true")
+    ap.add_argument("--pullback-replay", metavar="CSV")
     ap.add_argument("--trend", action="store_true")
     ap.add_argument("--views", action="store_true")
     ap.add_argument("--patterns", metavar="PNG")
@@ -1833,6 +1949,9 @@ def main():
     cfg = load_config(a.config)
     if a.replay:
         replay(cfg, a.replay, a.holdout)
+        return
+    if a.pullback_replay:
+        pullback_replay(cfg, a.pullback_replay, a.holdout)
         return
     if a.telegram_test:
         return telegram_test(cfg)
@@ -1856,6 +1975,8 @@ def main():
             print("No pattern in the stored view.")
     elif a.filters:
         print(filters_report(db))
+    elif a.pullback:
+        print(pullback_report(db))
     elif a.views:
         rows = db.execute("SELECT * FROM views ORDER BY ts").fetchall()
         bars = fetch_klines(cfg["symbol"], "1h", 999, int(time.time())) if rows else []
