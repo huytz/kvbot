@@ -15,7 +15,8 @@ python kvbot.py --telegram-test   # after putting the @BotFather token in config
 |---|---|
 | `python kvbot.py` | run forever, one pass after each 15m close |
 | `python kvbot.py --once` | one pass (cron) |
-| `python kvbot.py --replay sample_m15.csv` | replay a CSV of 15m candles |
+| `python kvbot.py --replay sample_m15.csv` | replay a CSV of 15m candles; prints R per trade, max drawdown, a tune/holdout split (`--holdout 30`) and what each filter's skipped setups would have made |
+| `python kvbot.py --filters` | live journal: taken trades next to skipped setups followed as if taken, per filter |
 | `python kvbot.py --trend` | print the current trend view |
 | `python kvbot.py --chart out.png` | draw the chart |
 | `python kvbot.py --patterns out.png` | draw the chart patterns of the stored view on 4h candles |

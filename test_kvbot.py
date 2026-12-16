@@ -147,6 +147,32 @@ class TelegramTest(unittest.TestCase):
         self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 0)
 
 
+class SkippedTest(unittest.TestCase):
+    def test_bars_before_the_signal_are_ignored(self):
+        st = kv.resolve(short_rec(signal_ts=T0 + kv.M15), [bar(0, 100.5, 95), bar(1, 100.5, 99)], CFG)
+        self.assertEqual(st["status"], "active")
+
+    def test_metrics_drawdown(self):
+        rows = [{"status": s, "result_r": r, "close_time": str(i)} for i, (s, r) in
+                enumerate([("tp", 2.0), ("sl", -1.0), ("sl", -1.0), ("tp", 3.0), ("expired", None)])]
+        self.assertEqual(kv.metrics(rows), (4, 50, 3.0, 0.75, 2.0))
+
+    def test_rejected_setup_is_followed_as_if_taken(self):
+        db = kv.open_db(":memory:")
+        st = {"signal_ts": T0 + kv.M15, "side": "short", "level_label": "KV", "level": 101.0,
+              "entry_lo": 99.0, "entry_hi": 101.0, "entry": 100.0, "sl": 102.0, "tp": 96.0,
+              "rr": 2.0, "price": 99.0, "kv_ratio": 1.0, "sl_pct": 2.0}
+        bars = [bar(i, 99, 98) for i in range(41)] + [bar(41, 100.5, 99), bar(42, 99, 95)]
+        with mock.patch.object(kv, "find_setups", lambda *a: [st]), \
+                mock.patch.object(kv, "effective_trend", lambda *a: "down"):
+            kv.run_pass(CFG, db, bars, [], send=lambda *a: None, j=40)
+            kv.run_pass(CFG, db, bars, [], send=lambda *a: None, j=42)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM signals").fetchone()[0], 0)
+        row = db.execute("SELECT * FROM skipped").fetchone()
+        self.assertEqual((row["reason"], row["status"], row["result_r"]), ("volume", "tp", 2.0))
+        self.assertIn("skip:volume", kv.filters_report(db))
+
+
 class SampleDataTest(unittest.TestCase):
     def setUp(self):
         self.bars = kv.read_csv(os.path.join(HERE, "sample_m15.csv"))

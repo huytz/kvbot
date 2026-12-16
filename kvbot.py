@@ -39,6 +39,7 @@ Modes:
                                   every signal and the final statistics
 """
 import argparse
+import bisect
 import csv
 import json
 import logging
@@ -1070,6 +1071,11 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS signals(
  entry_lo REAL, entry_hi REAL, entry REAL, sl REAL, tp REAL, rr_planned REAL,
  status TEXT, fill_time TEXT, close_time TEXT, result_r REAL, trend TEXT,
  price_at_signal REAL, kv_ratio REAL);
+CREATE TABLE IF NOT EXISTS skipped(
+ id TEXT PRIMARY KEY, side TEXT, signal_ts INTEGER, signal_time TEXT, zone TEXT,
+ entry_lo REAL, entry_hi REAL, entry REAL, sl REAL, tp REAL, rr_planned REAL,
+ status TEXT, fill_time TEXT, close_time TEXT, result_r REAL, trend TEXT,
+ price_at_signal REAL, kv_ratio REAL, reason TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT);
 CREATE TABLE IF NOT EXISTS views(
@@ -1098,7 +1104,8 @@ def resolve(rec, bars, cfg):
     """Advance one record through closed bars after its signal."""
     st = dict(rec)
     short = st["side"] == "short"
-    for t, o, h, l, c, v in bars:
+    first = bisect.bisect_right(bars, st["signal_ts"] - M15, key=lambda b: b[0])
+    for t, o, h, l, c, v in bars[first:]:
         close_ts = t + M15
         if close_ts <= st["signal_ts"]:
             continue
@@ -1127,9 +1134,9 @@ def resolve(rec, bars, cfg):
     return st
 
 
-def save(db, r):
+def save(db, r, table="signals"):
     cols = list(r.keys())
-    db.execute(f"INSERT OR REPLACE INTO signals({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+    db.execute(f"INSERT OR REPLACE INTO {table}({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
                [r[k] for k in cols])
     db.commit()
 
@@ -1142,6 +1149,34 @@ def stats(db):
     opn = sum(1 for r in rows if r["status"] in OPEN)
     pct = round(100 * wins / len(closed)) if closed else 0
     return len(closed), pct, total, opn
+
+
+def metrics(rows):
+    """Closed trades -> (count, win %, total R, R per trade, max drawdown R)."""
+    closed = sorted((r for r in rows if r["status"] in ("tp", "sl")), key=lambda r: r["close_time"])
+    total = peak = dd = 0.0
+    for r in closed:
+        total += r["result_r"] or 0
+        peak, dd = max(peak, total), max(dd, peak - total)
+    n = len(closed)
+    wins = sum(1 for r in closed if r["status"] == "tp")
+    return n, round(100 * wins / n) if n else 0, total, total / n if n else 0.0, dd
+
+
+def metrics_line(name, rows):
+    n, pct, tot, avg, dd = metrics(rows)
+    return f"{name:<12} {n:>4} closed · {pct:>3}% win · {tot:+7.2f}R · {avg:+.2f}R/trade · max DD {dd:.2f}R"
+
+
+def filters_report(db, since=0):
+    """Taken trades next to what each filter's skipped setups would have made."""
+    taken = db.execute("SELECT * FROM signals WHERE signal_ts>=?", (since,)).fetchall()
+    out = [metrics_line("taken", taken)]
+    by = {}
+    for r in db.execute("SELECT * FROM skipped WHERE signal_ts>=?", (since,)):
+        by.setdefault(r["reason"].split()[0], []).append(r)
+    out += [metrics_line("skip:" + k, v) for k, v in sorted(by.items())]
+    return "\n".join(out)
 
 
 def book_line(db):
@@ -1545,13 +1580,17 @@ def run_pass(cfg, db, bars, bars4h, send=notify, j=None, tag=""):
     h4 = [b for b in bars4h or [] if b[0] + H4 <= now_ts]
     closed, opened = [], []
 
-    # 1. resolve open records
+    # 1. resolve open records, and skipped setups as if they had been taken
     for rec in db.execute("SELECT * FROM signals WHERE status IN (?,?)", OPEN).fetchall():
         new = resolve(rec, upto, cfg)
         if dict(rec) != new:
             save(db, new)
             if new["status"] not in OPEN:
                 closed.append(new)
+    for rec in db.execute("SELECT * FROM skipped WHERE status IN (?,?)", OPEN).fetchall():
+        new = resolve(rec, upto, cfg)
+        if dict(rec) != new:
+            save(db, new, "skipped")
 
     # 2. first with-trend setup on the last closed bar that passes every filter
     trend = effective_trend(cfg, db, h4, send)
@@ -1559,21 +1598,25 @@ def run_pass(cfg, db, bars, bars4h, send=notify, j=None, tag=""):
     if side and len(upto) > 40:
         for st in find_setups(upto[-cfg["window"]:], cfg, side):
             ts = st["signal_ts"]
+            rid = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y%m%d-%H%M-") + side
+            rec = {"id": rid, "side": side, "signal_ts": ts, "signal_time": iso(ts),
+                   "zone": f"{st['level_label']} {fmt(st['level'])}",
+                   "entry_lo": round(st["entry_lo"], 2), "entry_hi": round(st["entry_hi"], 2),
+                   "entry": round(st["entry"], 2), "sl": round(st["sl"], 2), "tp": round(st["tp"], 2),
+                   "rr_planned": st["rr"], "status": "pending", "fill_time": None,
+                   "close_time": None, "result_r": None, "trend": trend,
+                   "price_at_signal": st["price"], "kv_ratio": st["kv_ratio"]}
+            if db.execute("SELECT 1 FROM signals WHERE id=?", (rid,)).fetchone():
+                break
             reason = reject_reason(cfg, db, st)
             if reason:
                 log.info("weak %s setup at %s skipped (%s)", side, iso(ts), reason)
+                if not db.execute("SELECT 1 FROM skipped WHERE id=?", (rid,)).fetchone():
+                    save(db, dict(rec, reason=reason), "skipped")   # first reason only
                 continue
-            rid = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y%m%d-%H%M-") + side
-            if not db.execute("SELECT 1 FROM signals WHERE id=?", (rid,)).fetchone():
-                rec = {"id": rid, "side": side, "signal_ts": ts, "signal_time": iso(ts),
-                       "zone": f"{st['level_label']} {fmt(st['level'])}",
-                       "entry_lo": round(st["entry_lo"], 2), "entry_hi": round(st["entry_hi"], 2),
-                       "entry": round(st["entry"], 2), "sl": round(st["sl"], 2), "tp": round(st["tp"], 2),
-                       "rr_planned": st["rr"], "status": "pending", "fill_time": None,
-                       "close_time": None, "result_r": None, "trend": trend,
-                       "price_at_signal": st["price"], "kv_ratio": st["kv_ratio"]}
-                save(db, rec)
-                opened.append(rec)
+            db.execute("DELETE FROM skipped WHERE id=?", (rid,))
+            save(db, rec)
+            opened.append(rec)
             break
 
     # 3. notifications
@@ -1731,7 +1774,7 @@ def loop(cfg, db):
         time.sleep(max(1, nxt - now))
 
 
-def replay(cfg, path):
+def replay(cfg, path, holdout=30):
     bars = read_csv(path)
     check_bars(bars, M15)
     bars4h, bars1d = agg(bars, H4), agg(bars, D1)
@@ -1753,6 +1796,13 @@ def replay(cfg, path):
               f"tp {fmt(r['tp'])} rr {r['rr_planned']} -> {r['status']} {r['result_r'] or ''}")
     n, pct, tot, opn = stats(db)
     print(f"STATS  {n} closed · {pct}% win · {tot:+.2f}R · {opn} open")
+    cut = (bars[0][0] + (bars[-1][0] - bars[0][0]) * (100 - holdout) // 100) // M15 * M15
+    rows = db.execute("SELECT * FROM signals").fetchall()
+    print(f"\nSPLIT  tune before {iso(cut)}, holdout ({holdout}%) after; tune on the first part only")
+    print("  " + metrics_line("tune", [r for r in rows if r["signal_ts"] < cut]))
+    print("  " + metrics_line("holdout", [r for r in rows if r["signal_ts"] >= cut]))
+    print("\nFILTERS  skipped setups followed as if taken (whole period)")
+    print("  " + filters_report(db).replace("\n", "\n  "))
 
 
 def main():
@@ -1760,6 +1810,8 @@ def main():
     ap.add_argument("--config", default="config.json")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--replay", metavar="CSV")
+    ap.add_argument("--holdout", type=int, default=30, metavar="PCT")
+    ap.add_argument("--filters", action="store_true")
     ap.add_argument("--trend", action="store_true")
     ap.add_argument("--views", action="store_true")
     ap.add_argument("--patterns", metavar="PNG")
@@ -1769,7 +1821,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     cfg = load_config(a.config)
     if a.replay:
-        replay(cfg, a.replay)
+        replay(cfg, a.replay, a.holdout)
         return
     if a.telegram_test:
         return telegram_test(cfg)
@@ -1791,6 +1843,8 @@ def main():
             print(pattern_chart(cfg, pat, b4, b1, f"{base}{'-%d' % (k + 1) if k else ''}.png"))
         if not pats:
             print("No pattern in the stored view.")
+    elif a.filters:
+        print(filters_report(db))
     elif a.views:
         rows = db.execute("SELECT * FROM views ORDER BY ts").fetchall()
         bars = fetch_klines(cfg["symbol"], "1h", 999, int(time.time())) if rows else []
