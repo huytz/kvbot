@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 WorkingDirectory=/opt/kvbot
-ExecStart=/usr/bin/python3 /opt/kvbot/kvbot.py --config /opt/kvbot/config.json
+ExecStart=/opt/kvbot/.venv/bin/kvbot --config /opt/kvbot/config.json
 Restart=always
 RestartSec=30
 # Runs as its own user, may write only to /opt/kvbot (see README).

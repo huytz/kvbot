@@ -2,3 +2,6 @@
 __pycache__
 kvbot.db*
 config.json
+logs
+tests
+*.egg-info

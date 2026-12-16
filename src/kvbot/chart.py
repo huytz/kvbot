@@ -1,0 +1,77 @@
+"""Data for the 15m chart image and sending it."""
+
+import os
+import tempfile
+
+from .core import M15, OPEN, fmt, local_time, log
+from .market import Series
+from .telegram import telegram_photo, tg_ready
+from .news import QUIET_BEFORE, big_events
+from .strategies.keyvolume import zones
+
+
+TREND_TEXT = {"down": "4h down", "up": "4h up", "unclear": "4h unclear"}
+STATUS_TEXT = {"pending": "pending", "active": "active"}
+NEWS_AHEAD = 12 * 3600                                  # news this far ahead is drawn
+
+
+def chart_data(cfg, db, bars, trend):
+    """Everything the chart shows, computed with the same rules as the signals."""
+    win = bars[-cfg["window"]:]
+    s = Series(win)
+    off = max(0, s.n - int(cfg["chart_bars"]))          # first visible candle
+    last = s.c[-1]
+    kv = {i - off: s.r[i] for i in range(off, s.n) if s.r[i] and s.r[i] >= cfg["kv_ratio"]}
+    zs = []
+    for lo, hi, i, kind in zones(s, cfg):
+        if kind != "origin" or i - off not in kv:
+            continue
+        after = s.c[i + 1:]
+        used = any(c > hi for c in after) if s.c[i] < s.o[i] else any(c < lo for c in after)
+        zs.append({"lo": lo, "hi": hi, "x": i - off, "used": used})   # used = closed through
+    zs = sorted(zs, key=lambda z: abs((z["lo"] + z["hi"]) / 2 - last))[:5]
+    rec = db.execute("SELECT * FROM signals WHERE status IN (?,?) "
+                     "ORDER BY signal_ts DESC LIMIT 1", OPEN).fetchone()
+    now = win[-1][0] + M15
+    d = {"bars": win[off:], "kv": kv, "zones": zs, "status": "STAND ASIDE",
+         "title": f"{cfg['symbol']} M15 · Key Volume",
+         "footer": f"Number on a bar = volume vs the 20-candle average (≥ {fmt(cfg['kv_ratio'], 1)}x "
+                   f"is Key Volume). Times in UTC+7. Not investment advice."}
+    if rec:
+        d["status"] = f"{rec['side'].upper()} {STATUS_TEXT[rec['status']]}"
+        d.update(entry=rec["entry"], sl=rec["sl"], tp=rec["tp"], side=rec["side"])
+        at = [k for k in range(s.n) if s.t[k] + M15 == rec["signal_ts"]]
+        d["sfp_x"] = at[0] - off if at else None
+    d["subtitle"] = f"{d['status']} · {TREND_TEXT.get(trend, trend)} · {local_time(now)}"
+    nxt, t0, d["news"] = [], win[off][0], []
+    for t, end, name, _ in big_events(cfg["events"]):
+        start = t - QUIET_BEFORE
+        if now <= t <= now + 2 * 86400:
+            nxt.append((t, name))
+        if end > t0 and start <= now + NEWS_AHEAD:               # quiet window on the chart
+            d["news"].append({"x0": (start - t0) / M15, "x": (t - t0) / M15,
+                              "x1": (end - t0) / M15, "label": f"{name} {local_time(t, '%H:%M')}"})
+    if nxt:
+        t, name = min(nxt)
+        d["note"] = f"Waiting for {name} {local_time(t)}"
+    return d
+
+
+def draw_chart(cfg, db, bars, trend, path):
+    from . import render as kvchart                                               # needs matplotlib
+    return kvchart.render(chart_data(cfg, db, bars, trend), path)
+
+
+def send_chart(cfg, db, bars, trend, caption):
+    """Send the chart to Telegram; a missing matplotlib only costs the picture."""
+    if not (cfg["chart"] and tg_ready(cfg)):
+        return False
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            return telegram_photo(cfg, draw_chart(cfg, db, bars, trend, os.path.join(tmp, "kv.png")),
+                                  caption)
+    except ImportError:
+        log.warning("matplotlib is not installed: chart skipped (pip install -r requirements.txt)")
+    except Exception as e:                                       # noqa: BLE001
+        log.error("chart failed: %s: %s", type(e).__name__, e)
+    return False

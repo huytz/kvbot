@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kvbot"
+version = "0.2.0"
+description = "Telegram crypto signal bot: Key Volume + SFP on 15m, EMA200 + RSI pullback on 4h. Signals only."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "requests==2.34.2",
+    "matplotlib==3.10.9",
+]
+
+[project.scripts]
+kvbot = "kvbot.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = ["src", "tests"]

@@ -1,14 +1,14 @@
 #!/bin/bash
 # Run KV bot in the background on macOS with launchd (like systemd on Linux).
-#   ./kvbotctl.sh start      install and run in the background; restarts at login or if the bot dies
-#   ./kvbotctl.sh stop       stop (it still starts again at the next login)
-#   ./kvbotctl.sh restart    restart (after a code change)
-#   ./kvbotctl.sh status     state and the last log lines
-#   ./kvbotctl.sh logs       follow the log (Ctrl+C to quit)
-#   ./kvbotctl.sh uninstall  stop and remove it; it no longer starts by itself
+#   scripts/kvbotctl.sh start      install and run in the background; restarts at login or if the bot dies
+#   scripts/kvbotctl.sh stop       stop (it still starts again at the next login)
+#   scripts/kvbotctl.sh restart    restart (after a code change)
+#   scripts/kvbotctl.sh status     state and the last log lines
+#   scripts/kvbotctl.sh logs       follow the log (Ctrl+C to quit)
+#   scripts/kvbotctl.sh uninstall  stop and remove it; it no longer starts by itself
 set -euo pipefail
 
-DIR="$(cd "$(dirname "$0")" && pwd)"
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
 LABEL="com.kvbot"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
@@ -21,8 +21,8 @@ xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/
 prepare() {
   [ -f "$DIR/config.json" ] || { echo "Missing $DIR/config.json (cp config.example.json config.json)"; exit 1; }
   [ -x "$DIR/.venv/bin/python" ] || python3 -m venv "$DIR/.venv"
-  "$DIR/.venv/bin/python" -c "import requests, matplotlib" 2>/dev/null \
-    || "$DIR/.venv/bin/python" -m pip install -q -r "$DIR/requirements.txt"
+  "$DIR/.venv/bin/python" -c "import kvbot, requests, matplotlib" 2>/dev/null \
+    || "$DIR/.venv/bin/python" -m pip install -q -e "$DIR"
   mkdir -p "$DIR/logs" "$HOME/Library/LaunchAgents"
   # PATH must include the claude command: launchd does not read shell profiles.
   cat > "$PLIST" <<PLIST
@@ -34,7 +34,8 @@ prepare() {
   <key>ProgramArguments</key>
   <array>
     <string>$(xml "$DIR/.venv/bin/python")</string>
-    <string>$(xml "$DIR/kvbot.py")</string>
+    <string>-m</string>
+    <string>kvbot</string>
     <string>--config</string>
     <string>$(xml "$DIR/config.json")</string>
   </array>
