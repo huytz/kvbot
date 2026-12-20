@@ -10,7 +10,9 @@ import requests
 from kvbot.config import load_config
 from kvbot.journal import open_db
 from kvbot.telegram import flush_outbox, notify, telegram, telegram_test, tg_api
-from tests.helpers import CFG
+from tests.helpers import CFG as BASE
+
+CFG = dict(BASE, signal_only=False)                    # plain sender; the guard has its own test
 
 
 class TelegramTest(unittest.TestCase):
@@ -34,7 +36,7 @@ class TelegramTest(unittest.TestCase):
         sent = []
         with mock.patch("kvbot.telegram.telegram", lambda c, t: sent.append(t) or True):
             flush_outbox(CFG, db)
-        self.assertEqual(sent, ["[resent] signal"])
+        self.assertEqual(sent, ["signal · resent, delayed"])
         self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 0)
 
 

@@ -6,10 +6,11 @@ from datetime import datetime, timedelta, timezone
 from ..core import D1, H4, M15, OPEN, fmt, iso, local_day, log, ts_of
 from ..market import Series, agg, check_bars, read_csv
 from ..journal import book_line, filters_report, metrics_line, open_db, save, stats
-from ..telegram import notify
+from ..telegram import TRADE, notify
 from ..news import quiet
 from ..patterns import pattern_block
 from ..trend import effective_trend, refresh_trend, view_cfg
+from ..explain import signal_context
 
 
 def key_volume(s, cfg):
@@ -238,24 +239,22 @@ def run_pass(cfg, db, bars, bars4h, send=notify, j=None, tag=""):
             opened.append(rec)
             break
 
-    # 3. notifications
-    lines = []
+    # 3. notifications: every message is one signal, headline first
+    late = f" · {tag.strip()}" if tag else ""
     for r in closed:
-        name = f"{r['side'].capitalize()} {fmt(r['entry'])}"
-        if r["status"] == "tp":
-            lines.append(f"TP +{fmt(r['result_r'], 2)}R · {name} · {book_line(db)}")
-        elif r["status"] == "sl":
-            lines.append(f"SL −1R · {name} · {book_line(db)}")
-        elif r["status"] == "missed":
-            lines.append(f"Cancelled · {name} · price reached TP before the fill")
-        else:
-            lines.append(f"Cancelled · {name} · not filled within {cfg['expiry_hours']}h")
-    for r in opened:
-        lines.append(f"{r['side'].upper()} {cfg['symbol'][:-4]} {fmt(r['entry'])} "
-                     f"(zone {fmt(r['entry_lo'])}–{fmt(r['entry_hi'])}) · SL {fmt(r['sl'])} · "
-                     f"TP {fmt(r['tp'])} · R/R {fmt(r['rr_planned'], 1)} · pending")
-    if lines:
-        send(cfg, tag + "\n".join(lines))
+        text = {"tp": f"TP +{fmt(r['result_r'] or 0, 2)}R", "sl": "SL −1R",
+                "missed": "Cancelled: price reached TP before the fill"}.get(
+                    r["status"], f"Cancelled: not filled within {cfg['expiry_hours']}h")
+        send(cfg, f"{TRADE}{r['side'].upper()} {cfg['symbol'][:-4]} · 15m Key Volume{late}\n"
+                  f"{text} · entry was {fmt(r['entry'])} · {book_line(db)}")
+    for r in opened:                                             # one message per signal
+        why = [f"• Setup: swing failure at {r['zone']} · Key Volume {fmt(r['kv_ratio'], 1)}x the "
+               f"20-candle average"] + signal_context(cfg, db, r["side"], now_ts)
+        send(cfg, "\n".join([
+            f"{TRADE}{r['side'].upper()} {cfg['symbol'][:-4]} · 15m Key Volume{late}",
+            f"Entry {fmt(r['entry'])} (zone {fmt(r['entry_lo'])}–{fmt(r['entry_hi'])}) · "
+            f"SL {fmt(r['sl'])} · TP {fmt(r['tp'])} · R/R {fmt(r['rr_planned'], 1)} · pending",
+            "", "Why this signal"] + why + ["(signal only, not investment advice)"]))
     return trend, opened, closed
 
 

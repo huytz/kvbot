@@ -57,6 +57,20 @@ A new strategy goes in `src/kvbot/strategies/` and is called from `app.once`.
 | `events` | macro calendar (UTC); level 3 silences the bot from 60 min before to 60 min after |
 | `events_source` | `claude`: calendar and published figures looked up on the web |
 | `chart` | `false` = no chart images |
+| `keyvolume` | `true` = also run the 15m Key Volume + SFP strategy (default off: no edge after fees) |
+| `signal_only` | Telegram gets only `[TRADE]` messages: one per LONG or SHORT signal, with the setup, the trend view, the chart pattern and coming level-3 news as its explanation, then its stop moves and close (default on). An entry is sent as one picture message: a dark 4h chart with the long/short box (risk to the stop in red, a 2R reward guide in green), EMA200, volume and RSI, with the text as its caption. `false` = trend, pattern and news are also sent on their own, tagged `[CONTEXT]`, with charts |
+
+| `pullback_market` | candles of the 4h strategy: `perp` (Binance USDT futures, default) or `spot` |
+| `commands` | answer `/status` and `/help` sent from the configured chat (default on) |
+| `healthcheck_url` | https address pinged after every good pass, e.g. a healthchecks.io check: it alerts when the bot stops pinging. Empty = off |
+
+With `signal_only` on, the daily "running" line and the bot's own errors go to the log only, so
+set `healthcheck_url` to learn that the bot died, and use `/status` to see what is open.
+
+Delivery: every 4h pullback message is written to the outbox in the same database commit as the
+position and removed once Telegram accepted it, so a crash or an outage cannot lose a signal; a
+message that goes out later is marked `resent, delayed`. An entry found while catching up on
+missed candles is marked `LATE by Nh`. Between 4h closes the stop is checked on 15m candles.
 
 All keys and defaults: `DEFAULTS` in `src/kvbot/config.py`. The file is re-read every 15 minutes.
 

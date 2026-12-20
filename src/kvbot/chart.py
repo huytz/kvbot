@@ -3,9 +3,9 @@
 import os
 import tempfile
 
-from .core import M15, OPEN, fmt, local_time, log
+from .core import H4, M15, OPEN, fmt, local_time, log
 from .market import Series
-from .telegram import telegram_photo, tg_ready
+from .telegram import CAPTION_MAX, push, telegram_photo, tg_ready
 from .news import QUIET_BEFORE, big_events
 from .strategies.keyvolume import zones
 
@@ -75,3 +75,42 @@ def send_chart(cfg, db, bars, trend, caption):
     except Exception as e:                                       # noqa: BLE001
         log.error("chart failed: %s: %s", type(e).__name__, e)
     return False
+
+
+GUIDE_R, POSITION_BARS = 2.0, 150                       # reward box when there is no target
+
+
+def position_data(pos, bars):
+    """What the long/short picture of a 4h pullback entry shows: `bars` end at the entry candle."""
+    from .strategies.pullback import indicators, pb_name
+    E, R, _ = indicators(bars)
+    k = max(0, len(bars) - POSITION_BARS)
+    sign = 1 if pos["side"] == "long" else -1
+    risk = abs(pos["entry"] - pos["sl"])
+    d = 2 if pos["entry"] < 100 else 0
+    return {"bars": bars[k:], "ema": E[k:], "rsi": R[k:], "side": pos["side"], "digits": d,
+            "entry": pos["entry"], "sl": pos["sl"], "target": pos["entry"] + sign * GUIDE_R * risk,
+            "sl_text": f"Stop {fmt(pos['sl'], d)} ({risk / pos['entry'] * 100:.1f}%)",
+            "target_text": f"{GUIDE_R:.0f}R guide {fmt(pos['entry'] + sign * GUIDE_R * risk, d)} "
+                           f"· no TP, stop trails",
+            "step": bars[1][0] - bars[0][0], "mark": f"{pos['symbol']}, 4h",
+            "title": f"{pos['side'].upper()} {pb_name(pos)} · 4h pullback",
+            "subtitle": f"{pos['symbol']} 4h · entry candle closed {local_time(bars[-1][0] + H4)}",
+            "footer": "Binance 4h candles, times in UTC+7. Green box = reward guide, red box = risk "
+                      "to the stop. Signal only, not investment advice."}
+
+
+def send_signal(cfg, text, pos=None, bars=None):
+    """One signal = one Telegram message: the long/short picture with the text as its caption.
+    True when it was sent (or there is nowhere to send it)."""
+    if pos and cfg["chart"] and tg_ready(cfg) and len(text) <= CAPTION_MAX:
+        try:
+            from . import render as kvchart                                       # needs matplotlib
+            with tempfile.TemporaryDirectory() as tmp:
+                log.info("NOTIFY (with picture): %s", text)
+                if telegram_photo(cfg, kvchart.render_position(position_data(pos, bars),
+                                                               os.path.join(tmp, "pos.png")), text):
+                    return True
+        except Exception as e:                                   # noqa: BLE001
+            log.error("position chart failed: %s: %s", type(e).__name__, e)
+    return push(cfg, text)                                       # no picture: the text alone

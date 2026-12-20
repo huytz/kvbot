@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import time
 
 import requests
@@ -10,8 +11,22 @@ from .core import local_day, log
 from .journal import meta_get, meta_set
 
 
-def telegram(cfg, text, html=False):
-    """Send one message, True on success. Never logs the URL: it holds the token."""
+SIGNAL = re.compile(r"\[TRADE\] (LONG|SHORT) \S+ · ")   # how every signal message starts
+
+
+def blocked(cfg, text):
+    """With signal_only, anything that is not one LONG or SHORT signal stays off Telegram."""
+    if not cfg.get("signal_only") or SIGNAL.match(text):
+        return False
+    log.warning("not a signal, kept off Telegram: %s", text[:80])
+    return True
+
+
+def telegram(cfg, text, html=False, reply=False):
+    """Send one message, True on success. Never logs the URL: it holds the token.
+    `reply` marks an answer to the user's own command, the only non-signal that may go out."""
+    if not reply and blocked(cfg, text):
+        return True                                              # handled: nothing to retry
     url = f"https://api.telegram.org/bot{cfg['telegram_token']}/sendMessage"
     data = {"chat_id": cfg["telegram_chat_id"], "text": text[:4000]}
     if html:
@@ -32,10 +47,12 @@ def telegram(cfg, text, html=False):
 
 def telegram_photo(cfg, path, caption=""):
     """Send one image, True on success. Never logs the URL: it holds the token."""
+    if blocked(cfg, caption):
+        return True
     url = f"https://api.telegram.org/bot{cfg['telegram_token']}/sendPhoto"
     try:
         with open(path, "rb") as f:
-            r = requests.post(url, data={"chat_id": cfg["telegram_chat_id"], "caption": caption[:1000]},
+            r = requests.post(url, data={"chat_id": cfg["telegram_chat_id"], "caption": caption[:CAPTION_MAX]},
                               files={"photo": f}, timeout=30)
         if r.ok:
             return True
@@ -116,7 +133,7 @@ def telegram_test(cfg):
             print(f"Wrote telegram_chat_id = {cid} ({name}) to {cfg['_path']}")
         else:
             print(f"Chat id: {cid} ({name}). Set TELEGRAM_CHAT_ID={cid}")
-    if telegram(cfg, f"KV bot: Telegram is connected ({cfg['symbol']}, signals only)."):
+    if telegram(cfg, f"KV bot: Telegram is connected ({cfg['symbol']}, signals only).", reply=True):
         print("Test message sent. Check Telegram.")
         return 0
     print("Test message failed, see the error above (usually a wrong chat id or no /start yet).")
@@ -139,11 +156,80 @@ def notify(cfg, text, db=None):
     db.commit()
 
 
+TRADE, CONTEXT = "[TRADE] ", "[CONTEXT] "
+CAPTION_MAX = 1000                                      # Telegram caps captions at 1024
+
+
+def context(cfg, db, text):
+    """Background, not a trade: logged only, or sent with a tag when signal_only is off."""
+    if cfg["signal_only"]:
+        return log.info("CONTEXT: %s", text)
+    notify(cfg, CONTEXT + text, db)
+
+
+def ops(cfg, db, text):
+    """The bot's own status and errors: logged only when signal_only is on."""
+    if cfg["signal_only"]:
+        return log.warning("STATUS: %s", text)
+    notify(cfg, text, db)
+
+
+def deliver(cfg, db, text):
+    """Route one message: tagged trades go out, anything else is context."""
+    notify(cfg, text, db) if text.startswith(TRADE) else context(cfg, db, text)
+
+
+def push(cfg, text):
+    """Send one message that is already in the outbox: True when it can be dropped from there."""
+    log.info("NOTIFY: %s", text)
+    return telegram(cfg, text) if tg_ready(cfg) else True
+
+
+def resent(text):
+    """Mark a delayed message on its first line, so the headline stays the signal."""
+    head, _, rest = text.partition("\n")
+    return head + " · resent, delayed" + ("\n" + rest if rest else "")
+
+
+def poll_commands(cfg, db, until, answer):
+    """Wait until `until`, answering /status and /help from the configured chat meanwhile."""
+    while True:
+        left = until - time.time()
+        if left <= 0:
+            return
+        if not (cfg["commands"] and tg_ready(cfg)):
+            return time.sleep(left)
+        wait = int(min(25, max(1, left)))
+        try:
+            offset = meta_get(db, "tg_offset")
+            r = requests.get(f"https://api.telegram.org/bot{cfg['telegram_token']}/getUpdates",
+                             params={"timeout": wait, "offset": int(offset) if offset else -1,
+                                     "allowed_updates": json.dumps(["message"])}, timeout=wait + 15)
+            updates = r.json().get("result", []) if r.ok else None
+        except (requests.RequestException, ValueError) as e:
+            log.warning("telegram commands failed: %s", type(e).__name__)   # never the URL
+            updates = None
+        if updates is None:
+            time.sleep(min(30, max(0, until - time.time())))
+            continue
+        for u in updates:
+            msg = u.get("message") or {}
+            word = str(msg.get("text", "")).split("@")[0].split()[:1]
+            mine = str((msg.get("chat") or {}).get("id")) == str(cfg["telegram_chat_id"])
+            if offset and mine and word and word[0] in ("/status", "/help"):   # backlog is skipped
+                log.info("COMMAND: %s", word[0])
+                telegram(cfg, answer(word[0]), reply=True)
+        if updates:
+            meta_set(db, "tg_offset", updates[-1]["update_id"] + 1)
+        elif not offset:
+            meta_set(db, "tg_offset", 1)                         # nothing waiting: start from now
+
+
 def flush_outbox(cfg, db):
     if not tg_ready(cfg):
         return
     for row in db.execute("SELECT id, text FROM outbox ORDER BY id").fetchall():
-        if not telegram(cfg, "[resent] " + row["text"]):
+        if not telegram(cfg, resent(row["text"])):
             return
         db.execute("DELETE FROM outbox WHERE id=?", (row["id"],))
         db.commit()
@@ -155,5 +241,5 @@ def once_a_day(cfg, db, key, text):
     if meta_get(db, key) == today:
         return False
     meta_set(db, key, today)
-    notify(cfg, text, db)
+    ops(cfg, db, text)
     return True

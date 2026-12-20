@@ -5,9 +5,11 @@ Short: close below EMA200 and RSI(14) crosses back down through 60.
 Entry at the signal candle close. Stop beyond the last 6 candles' extreme
 plus 0.5 x ATR, then trailed 3 x ATR from the best close. One position per symbol."""
 
-from ..core import D1, H4, fmt, iso, local_time, log
+from ..core import D1, H4, M15, fmt, iso, local_time, log
 from ..market import agg, fetch_klines, read_csv
 from ..journal import meta_get, meta_set, metrics_line
+from ..telegram import TRADE
+from ..explain import signal_context
 
 
 EMA_N, RSI_N, ATR_N = 200, 14, 14
@@ -117,13 +119,36 @@ def pb_cost(cfg):
     return 2 * cfg["fee_taker_pct"] + cfg["slippage_pct"]
 
 
+def pb_name(pos):
+    return pos["symbol"][:-4] if pos["symbol"].endswith("USDT") else pos["symbol"]
+
+
+def pb_head(pos):
+    return f"{TRADE}{pos['side'].upper()} {pb_name(pos)} · 4h pullback"
+
+
 def pb_line(pos, text):
-    name = pos["symbol"][:-4] if pos["symbol"].endswith("USDT") else pos["symbol"]
-    return f"4h pullback · {pos['side'].upper()} {name} · {text}"
+    """A follow-up of one signal: its headline, then what happened to it."""
+    d = 2 if pos["entry"] < 100 else 0
+    return f"{pb_head(pos)}\n{text} · entry was {fmt(pos['entry'], d)}"
 
 
-def pb_symbol(cfg, db, sym, bars, catchup=6):
-    """Advance one symbol through its newly closed 4h candles; returns message lines."""
+def open_line(pos):
+    """One line for the daily message about an open position."""
+    d = 2 if pos["entry"] < 100 else 0
+    return (f"4h pullback · {pos['side'].upper()} {pb_name(pos)} · open from {fmt(pos['entry'], d)} · "
+            f"SL {fmt(pos['sl'], d)}")
+
+
+FOOTER = "\n(signal only, not investment advice)"
+
+
+def pb_symbol(cfg, db, sym, bars, catchup=6, explain=None, drawn=None, queued=None):
+    """Advance one symbol through its newly closed 4h candles; returns messages.
+
+    `explain(side, ts)` gives extra why-lines for an entry (trend view, pattern, news);
+    `drawn` collects {entry message: (position, candles up to the entry)} for the picture.
+    Every message is stored in the outbox with the same commit; `queued` gets {message: row id}."""
     ind, lines = indicators(bars), []
     key = "pb_last_" + sym
     last = int(meta_get(db, key, 0))
@@ -140,7 +165,7 @@ def pb_symbol(cfg, db, sym, bars, catchup=6):
             db.execute("UPDATE pullback SET status='closed', exit=?, exit_ts=?, result_r=?, sl=?, "
                        "best=?, last_ts=? WHERE id=?", (hit[1], bars[j][0] + H4, round(r, 3),
                                                          pos["sl"], pos["best"], pos["last_ts"], pos["id"]))
-            lines.append(pb_line(pos, f"closed {fmt(hit[1], 2 if hit[1] < 100 else 0)} · "
+            lines.append(pb_line(pos, f"Closed at {fmt(hit[1], 2 if hit[1] < 100 else 0)} · "
                                       f"{r:+.2f}R · held {days:.1f} days"))
             pos = None
         s = signal(bars, ind, j)
@@ -152,37 +177,95 @@ def pb_symbol(cfg, db, sym, bars, catchup=6):
                              [pos[k] for k in PB_COLS] + [pos["sl"]])
             pos["id"] = cur.lastrowid
             risk = abs(pos["entry"] - pos["sl"]) / pos["entry"] * 100
-            lines.append(pb_line(pos, f"entry {fmt(pos['entry'], 2 if pos['entry'] < 100 else 0)} · "
-                                      f"SL {fmt(pos['sl'], 2 if pos['sl'] < 100 else 0)} ({risk:.1f}%) · "
-                                      f"trailing 3×ATR, no TP"))
+            d = 2 if pos["entry"] < 100 else 0
+            E, R = ind[0][j], ind[1]
+            how = ("above", "rose back up through", RSI_LONG) if pos["side"] == "long" \
+                else ("below", "fell back down through", RSI_SHORT)
+            why = [f"• Setup: 4h close {fmt(pos['entry'], d)} {how[0]} EMA200 {fmt(E, d)}; "
+                   f"RSI(14) {how[1]} {how[2]} ({R[j - 1]:.0f} → {R[j]:.0f})"]
+            why += explain(pos["side"], bars[j][0] + H4) if explain else []
+            late = (len(bars) - 1 - j) * 4                       # hours since that candle closed
+            if late:
+                why.append(f"• LATE: this candle closed at {local_time(bars[j][0] + H4)}, the bot was "
+                           f"not running then. Last close is {fmt(bars[-1][4], d)}: check the price first")
+            lines.append("\n".join([
+                pb_head(pos) + (f" · LATE by {late}h" if late else ""),
+                f"Entry {fmt(pos['entry'], d)} · SL {fmt(pos['sl'], d)} ({risk:.1f}%) · trailing 3×ATR, no TP",
+                "", "Why this signal"] + why))
+            if drawn is not None:
+                drawn[lines[-1]] = (dict(pos), bars[:j + 1])
     if pos and todo:
         a = ind[2][todo[-1]] or 0
         if abs(pos["sl"] - pos["sl_sent"]) >= 0.5 * a:          # tell only meaningful stop moves
-            lines.append(pb_line(pos, f"SL moved to {fmt(pos['sl'], 2 if pos['sl'] < 100 else 0)}"))
+            lines.append(pb_line(pos, f"Stop moved to {fmt(pos['sl'], 2 if pos['sl'] < 100 else 0)}"))
             pos["sl_sent"] = pos["sl"]
         db.execute("UPDATE pullback SET sl=?, best=?, last_ts=?, sl_sent=? WHERE id=?",
                    (pos["sl"], pos["best"], pos["last_ts"], pos["sl_sent"], pos["id"]))
+    for text in lines:                                           # same commit as the position
+        cur = db.execute("INSERT INTO outbox(text) VALUES(?)", (text + FOOTER,))
+        if queued is not None:
+            queued[text] = cur.lastrowid
     if todo:
         meta_set(db, key, bars[todo[-1]][0])
     db.commit()
     return lines
 
 
-def pullback_pass(cfg, db, now, send):
-    """Once per 4h close: run the pullback strategy on every configured symbol."""
+def pb_stops(cfg, db, now, send):
+    """Between 4h closes: close a position as soon as a 15m candle trades through its stop."""
+    for row in db.execute("SELECT * FROM pullback WHERE status='open'").fetchall():
+        pos = dict(row)
+        start = pos["last_ts"] + H4                              # the 4h candle still forming
+        if not start <= now < start + H4:                        # 4h pass is behind: leave it to that
+            continue
+        try:
+            bars = fetch_klines(pos["symbol"], "15m", 40, now, cfg["pullback_market"])
+        except Exception as e:                                   # noqa: BLE001
+            log.error("stop check %s failed: %s", pos["symbol"], e)
+            continue
+        long = pos["side"] == "long"
+        hit = [b for b in bars if b[0] >= start and ((b[3] <= pos["sl"]) if long else (b[2] >= pos["sl"]))]
+        if not hit:
+            continue
+        r = result_r(pos, pos["sl"], pb_cost(cfg))
+        d = 2 if pos["sl"] < 100 else 0
+        text = pb_line(pos, f"Closed at {fmt(pos['sl'], d)} · {r:+.2f}R · held "
+                            f"{(hit[0][0] + M15 - pos['entry_ts'] - H4) / D1:.1f} days") + FOOTER
+        db.execute("UPDATE pullback SET status='closed', exit=?, exit_ts=?, result_r=? WHERE id=?",
+                   (pos["sl"], hit[0][0] + M15, round(r, 3), pos["id"]))
+        cur = db.execute("INSERT INTO outbox(text) VALUES(?)", (text,))
+        db.commit()
+        if send(cfg, text) is not False:
+            db.execute("DELETE FROM outbox WHERE id=?", (cur.lastrowid,))
+            db.commit()
+
+
+def pullback_pass(cfg, db, now, send, picture=None):
+    """Once per 4h close: run the strategy on every symbol; `picture(cfg, text, pos, bars)`
+    sends an entry with its long/short chart. A sender returning False leaves the message
+    in the outbox for the next pass."""
     closed = (int(now) // H4 - 1) * H4                    # open time of the last closed 4h candle
     if int(meta_get(db, "pb_checked", 0)) >= closed:
         return
-    lines = []
+    own = lambda side, ts: signal_context(cfg, db, side, ts)     # noqa: E731
+    failed = False
     for sym in cfg["pullback_symbols"]:
+        drawn, queued = {}, {}
         try:
-            lines += pb_symbol(cfg, db, sym, fetch_klines(sym, "4h", 999, now))
+            lines = pb_symbol(cfg, db, sym, fetch_klines(sym, "4h", 999, now, cfg["pullback_market"]),
+                              explain=own if sym == cfg["symbol"] else None, drawn=drawn, queued=queued)
         except Exception as e:                                   # noqa: BLE001
             log.error("pullback %s failed: %s", sym, e)
-            return                                               # retry on the next pass
-    meta_set(db, "pb_checked", closed)
-    if lines:
-        send(cfg, "\n".join(lines) + "\n(signals only, not investment advice)")
+            failed = True                                        # the other symbols still run
+            continue
+        for text in lines:                                       # one message per signal
+            ok = picture(cfg, text + FOOTER, *drawn[text]) if picture and text in drawn \
+                else send(cfg, text + FOOTER)
+            if ok is not False:
+                db.execute("DELETE FROM outbox WHERE id=?", (queued[text],))
+                db.commit()
+    if not failed:                                               # else retry on the next pass
+        meta_set(db, "pb_checked", closed)
 
 
 def pullback_report(db):

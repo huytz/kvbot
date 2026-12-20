@@ -215,7 +215,8 @@ def refresh_trend(cfg, db, b4, b1, now, send):
                            for p in (v or {}).get("patterns", []))
     if view.get("patterns") and key(view) != key(prev):         # new or changed pattern
         send(cfg, "📐 CHART PATTERN (Claude)\n\n" + "\n\n".join(pattern_lines(view["patterns"])))
-        send_pattern_charts(cfg, view["patterns"], b4, b1)
+        if not cfg["signal_only"]:                              # pictures are context too
+            send_pattern_charts(cfg, view["patterns"], b4, b1)
     meta_set(db, "trend_view", json.dumps(view, ensure_ascii=False))
     return view
 

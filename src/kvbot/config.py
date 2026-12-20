@@ -38,13 +38,18 @@ DEFAULTS = {
     "repeat_hours": 6,
     "repeat_pct": 0.3,
     "expiry_hours": 24,
+    "keyvolume": False,              # 15m Key Volume + SFP signals: no edge after fees, off
     "pullback": True,                # 4h EMA200 + RSI pullback signals (strategies/pullback.py)
     "pullback_symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+    "pullback_market": "perp",       # candles of the pullback strategy: perp (futures) | spot
     "fee_maker_pct": 0.0,            # limit entry and TP fee, % of price; 0 = gross R
     "fee_taker_pct": 0.0,            # stop-loss fee, % of price
     "slippage_pct": 0.0,             # extra loss on the stop fill, % of price
     "catchup_bars": 16,              # missed 15m candles replayed on the next pass
     "heartbeat_hour": 8,             # UTC+7 hour of the daily "alive" message, -1 = off
+    "signal_only": True,             # Telegram gets signals only; the rest explains them
+    "commands": True,                # answer /status and /help from the configured chat
+    "healthcheck_url": "",           # pinged after every good pass (dead-man's switch); "" = off
     "events_source": "manual",       # manual | claude (calendar and results by web search)
     "calendar_refresh_hours": 12,    # claude: hours between two calendar look-ups
     "chart": True,                   # send a chart image with signals and the daily message
@@ -83,6 +88,17 @@ def config_problems(cfg):
     syms = cfg["pullback_symbols"]
     if not isinstance(syms, list) or not all(isinstance(s, str) and s.isalnum() for s in syms):
         out.append("pullback_symbols must be a list of symbols like \"BTCUSDT\"")
+    if cfg["pullback_market"] not in ("perp", "spot"):
+        out.append(f"pullback_market '{cfg['pullback_market']}' is not valid (perp / spot)")
+    url = cfg["healthcheck_url"]
+    if not isinstance(url, str) or (url and not url.startswith("https://")):
+        out.append("healthcheck_url must be an https:// address or empty")
+    for key, lo, hi in (("fee_maker_pct", 0, 1), ("fee_taker_pct", 0, 1), ("slippage_pct", 0, 1),
+                        ("trend_refresh_min", 15, 100000), ("calendar_refresh_hours", 1, 1000),
+                        ("claude_timeout", 10, 3600), ("catchup_bars", 0, 900)):
+        v = cfg[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+            out.append(f"{key} must be a number from {lo} to {hi}")
     if not isinstance(cfg["events"], list):
         return out + ["events must be a list"]
     for ev in cfg["events"]:

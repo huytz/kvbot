@@ -14,7 +14,7 @@ class NewsTest(unittest.TestCase):
     def setUp(self):
         self.db, self.sent = open_db(":memory:"), []
         self.send = lambda c, t: self.sent.append(t)
-        self.cfg = dict(CFG, events_source="claude", events=[])
+        self.cfg = dict(CFG, events_source="claude", events=[], signal_only=False)
         self.now = ts_of("2026-12-15T09:00:00Z")
 
     def test_calendar_is_cleaned_stored_and_announced(self):

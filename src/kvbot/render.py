@@ -238,3 +238,95 @@ def render(d, path):
     fig.savefig(path, dpi=110, facecolor=BG)
     plt.close(fig)
     return path
+
+
+D_BG, D_INK, D_GRID, D_UP, D_DOWN = "#0b0d10", "#d1d4dc", "#1c2027", "#26a69a", "#ef5350"
+D_WIN, D_LOSS, D_PATH, D_RSI, D_EMA = "#0f4f3f", "#5a1a1f", "#f5e342", "#7e57c2", "#f0b90b"
+
+
+def render_position(d, path):
+    """Dark position chart: candles, volume, RSI, and the long/short box right of the last candle."""
+    bars, n, long = d["bars"], len(d["bars"]), d["side"] == "long"
+    pad = max(24, n // 4)
+    fig, (ax, rx) = plt.subplots(2, 1, figsize=(14, 9), sharex=True, facecolor=D_BG,
+                                 gridspec_kw={"height_ratios": [5, 1], "hspace": 0.03})
+    for a in (ax, rx):
+        a.set_facecolor(D_BG)
+        for side in a.spines.values():
+            side.set_color(D_GRID)
+        a.yaxis.tick_right()
+        a.tick_params(colors=D_INK, labelsize=11, length=0)
+    for i, (t, o, h, l, c, v) in enumerate(bars):
+        col = D_UP if c >= o else D_DOWN
+        ax.vlines(i, l, h, color=col, linewidth=0.9, zorder=3)
+        ax.add_patch(Rectangle((i - 0.36, min(o, c)), 0.72, max(abs(c - o), (h - l) * 0.01 or 1e-9),
+                               facecolor=col, edgecolor=col, linewidth=0.4, zorder=4))
+    entry, sl, tgt = d["entry"], d["sl"], d["target"]
+    lo, hi = min([b[3] for b in bars] + [sl, tgt]), max([b[2] for b in bars] + [sl, tgt])
+    span = hi - lo
+    ax.set_ylim(lo - span * 0.22, hi + span * 0.06)            # room below for the volume bars
+    ax.set_xlim(-1, n + pad)
+    ema = [(i, e) for i, e in enumerate(d["ema"]) if e is not None]
+    if ema:
+        ax.plot(*zip(*ema), color=D_EMA, linewidth=1.1, zorder=2)
+        y = min(max(ema[-1][1], lo), hi)                        # label stays inside the panel
+        ax.text(ema[-1][0] + 1, y, "EMA200" + ("" if y == ema[-1][1] else f" {num(ema[-1][1], d['digits'])}"),
+                color=D_EMA, fontsize=9.5, va="center")
+
+    # the position box: reward above the entry for a long, below for a short
+    x0, w = n + 1, pad - 4
+    ax.add_patch(Rectangle((x0, min(entry, tgt)), w, abs(tgt - entry), facecolor=D_WIN, alpha=0.85, zorder=2))
+    ax.add_patch(Rectangle((x0, min(entry, sl)), w, abs(sl - entry), facecolor=D_LOSS, alpha=0.9, zorder=2))
+    ax.hlines(entry, x0, x0 + w, color=D_INK, linewidth=1, zorder=5)
+    ax.annotate("", xy=(x0 + w * 0.72, tgt), xytext=(x0 + w * 0.12, entry), zorder=6,
+                arrowprops={"arrowstyle": "->", "color": D_PATH, "linewidth": 2.2, "mutation_scale": 22})
+    for y, text, col, va in ((tgt, d["target_text"], D_UP, "bottom" if long else "top"),
+                             (sl, d["sl_text"], D_DOWN, "top" if long else "bottom")):
+        ax.text(x0 + w, y, text, color=col, fontsize=11, fontweight="bold", ha="right", va=va,
+                zorder=7, bbox={"boxstyle": "square,pad=0.25", "fc": D_BG, "ec": "none", "alpha": 0.8})
+    ax.text(x0 - 1, entry, f"Entry {num(entry, d['digits'])} ", color=D_INK, fontsize=11,
+            fontweight="bold", ha="right", va="center", zorder=7,
+            bbox={"boxstyle": "square,pad=0.2", "fc": D_BG, "ec": "none", "alpha": 0.8})
+    price = bars[-1][4]
+    ax.axhline(price, color="#5d606b", linewidth=0.8, linestyle=":", zorder=1)
+    ax.annotate(num(price, d["digits"]), xy=(1, price), xycoords=("axes fraction", "data"),
+                xytext=(4, 0), textcoords="offset points", va="center", fontsize=11, fontweight="bold",
+                color="white", bbox={"boxstyle": "square,pad=0.35", "fc": D_UP if long else D_DOWN,
+                                     "ec": "none"})
+    ax.text(0.42, 0.56, d["mark"], transform=ax.transAxes, ha="center", va="center", fontsize=58,
+            fontweight="bold", color="#ffffff", alpha=0.07, zorder=0)
+    ax.yaxis.set_major_formatter(lambda y, _: num(y, d["digits"]))
+    ax.grid(color=D_GRID, linewidth=0.5, zorder=0)
+
+    vx = ax.inset_axes([0, 0, 1, 0.16], sharex=ax, zorder=1)    # volume along the bottom
+    vx.bar(range(n), [b[5] for b in bars], width=0.72, alpha=0.55,
+           color=[D_UP if b[4] >= b[1] else D_DOWN for b in bars])
+    vx.set_ylim(0, (max(b[5] for b in bars) or 1) * 1.05)
+    vx.patch.set_alpha(0)
+    vx.axis("off")
+
+    rsi = [(i, r) for i, r in enumerate(d["rsi"]) if r is not None]
+    rx.plot(*zip(*rsi), color=D_RSI, linewidth=1.2)
+    rx.axhspan(40, 60, color=D_RSI, alpha=0.10, linewidth=0)
+    for y in (40, 60):
+        rx.axhline(y, color="#5d606b", linewidth=0.8, linestyle="--")
+    rx.set_ylim(10, 90)
+    rx.set_yticks([40, 60])
+    rx.text(0.005, 0.86, f"RSI(14) {rsi[-1][1]:.0f}", transform=rx.transAxes, color=D_RSI, fontsize=10.5,
+            fontweight="bold", va="top")
+    ticks, labels, day = [], [], None
+    for i in range(n + pad):
+        t = datetime.fromtimestamp(bars[0][0] + i * d["step"], TZ)
+        if t.date() != day and t.day % 2 == 0:
+            ticks.append(i)
+            labels.append(t.strftime("%d/%m"))
+        day = t.date()
+    rx.set_xticks(ticks)
+    rx.set_xticklabels(labels)
+    fig.text(0.035, 0.955, d["title"], fontsize=19, fontweight="bold", color=D_INK)
+    fig.text(0.035, 0.925, d["subtitle"], fontsize=12, color="#9598a1")
+    fig.text(0.035, 0.018, d["footer"], fontsize=9, color="#6b6f7a")
+    fig.subplots_adjust(left=0.035, right=0.93, top=0.905, bottom=0.07)
+    fig.savefig(path, dpi=110, facecolor=D_BG)
+    plt.close(fig)
+    return path

@@ -43,6 +43,7 @@ Modes:
 import argparse
 import json
 import logging
+import logging.handlers
 import os
 import sys
 import time
@@ -74,8 +75,11 @@ def main():
     ap.add_argument("--patterns", metavar="PNG")
     ap.add_argument("--telegram-test", action="store_true")
     ap.add_argument("--chart", metavar="PNG")
+    ap.add_argument("--log-file", metavar="PATH", help="log here, rotated at 5 MB (3 old files kept)")
     a = ap.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[
+        logging.handlers.RotatingFileHandler(a.log_file, maxBytes=5_000_000, backupCount=3,
+                                             encoding="utf-8")] if a.log_file else None)
     cfg = load_config(a.config)
     if a.replay:
         replay(cfg, a.replay, a.holdout)

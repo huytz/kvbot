@@ -4,7 +4,7 @@ import os
 import tempfile
 
 from .core import D1, fmt, local_time, log, ts_of
-from .telegram import telegram_photo, tg_ready
+from .telegram import CONTEXT, telegram_photo, tg_ready
 
 
 # kind: (label, fixed direction, number of anchors)
@@ -365,7 +365,7 @@ def send_pattern_charts(cfg, patterns, b4, b1):
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 telegram_photo(cfg, pattern_chart(cfg, pat, b4, b1, os.path.join(tmp, "p.png")),
-                               "\n".join(pattern_lines([pat])[0].split("\n")[:2]))   # name and score
+                               f"{CONTEXT}{pat['name']} · 4h pattern chart")
         except ImportError:
             log.warning("matplotlib is not installed: pattern chart skipped")
         except Exception as e:                                   # noqa: BLE001

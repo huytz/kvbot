@@ -8,16 +8,18 @@ import requests
 from .core import M15, STEP, iso, log
 
 
-BASES = ["https://api.binance.com", "https://data-api.binance.vision"]
+BASES = {"spot": (["https://api.binance.com", "https://data-api.binance.vision"], "/api/v3/klines"),
+         "perp": (["https://fapi.binance.com"], "/fapi/v1/klines")}       # USDT-margined futures
 
 
-def fetch_klines(symbol, interval, limit, now):
+def fetch_klines(symbol, interval, limit, now, market="spot"):
     step = STEP[interval]
     last_err = None
-    for base in BASES:
+    bases, path = BASES[market]
+    for base in bases:
         for attempt in range(2):
             try:
-                r = requests.get(f"{base}/api/v3/klines", timeout=15, params={
+                r = requests.get(f"{base}{path}", timeout=15, params={
                     "symbol": symbol, "interval": interval, "limit": min(limit + 1, 1000)})
                 r.raise_for_status()
                 rows = [(int(k[0]) // 1000, float(k[1]), float(k[2]), float(k[3]),

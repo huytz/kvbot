@@ -38,6 +38,8 @@ prepare() {
     <string>kvbot</string>
     <string>--config</string>
     <string>$(xml "$DIR/config.json")</string>
+    <string>--log-file</string>
+    <string>$(xml "$LOG")</string>
   </array>
   <key>WorkingDirectory</key><string>$(xml "$DIR")</string>
   <key>EnvironmentVariables</key>
@@ -49,8 +51,8 @@ prepare() {
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>
-  <key>StandardOutPath</key><string>$(xml "$LOG")</string>
-  <key>StandardErrorPath</key><string>$(xml "$LOG")</string>
+  <key>StandardOutPath</key><string>$(xml "$DIR/logs/launchd.log")</string>
+  <key>StandardErrorPath</key><string>$(xml "$DIR/logs/launchd.log")</string>
 </dict>
 </plist>
 PLIST

@@ -48,7 +48,34 @@ class ChartTest(unittest.TestCase):
             with open(path, "rb") as f:
                 self.assertEqual(f.read(8), b"\x89PNG\r\n\x1a\n")
         with mock.patch("kvbot.telegram.requests.post", return_value=mock.Mock(ok=True)) as post:
-            self.assertTrue(send_chart(CFG, self.db, self.bars, "down", "cap"))
+            self.assertTrue(send_chart(dict(CFG, signal_only=False), self.db, self.bars, "down", "cap"))
         self.assertTrue(post.call_args[0][0].endswith("/sendPhoto"))
         self.assertIn("photo", post.call_args[1]["files"])
         self.assertFalse(send_chart(dict(CFG, chart=False), self.db, self.bars, "down", "cap"))
+
+    def test_signal_goes_out_as_one_picture_message(self):
+        try:
+            import matplotlib  # noqa: F401
+        except ImportError:
+            self.skipTest("matplotlib is not installed")
+        from kvbot.chart import position_data, send_signal
+        from tests.helpers import walk
+        bars = walk(400)
+        c = bars[-1][4]
+        for side, sl in (("short", c * 1.02), ("long", c * 0.98)):
+            pos = {"symbol": "BTCUSDT", "side": side, "entry": c, "sl": sl}
+            d = position_data(pos, bars)
+            self.assertEqual(len(d["bars"]), 150)
+            self.assertAlmostEqual(abs(d["target"] - c), 2 * abs(sl - c))
+            self.assertEqual(d["target"] < c, side == "short")       # reward on the trade's side
+            with mock.patch("kvbot.telegram.requests.post", return_value=mock.Mock(ok=True)) as post:
+                self.assertTrue(send_signal(CFG, "[TRADE] SHORT BTC · 4h pullback\nEntry 1", pos, bars))
+            self.assertEqual(post.call_count, 1)                     # one message: photo + caption
+            self.assertTrue(post.call_args[0][0].endswith("/sendPhoto"))
+            self.assertEqual(post.call_args[1]["data"]["caption"], "[TRADE] SHORT BTC · 4h pullback\nEntry 1")
+        with mock.patch("kvbot.telegram.requests.post", return_value=mock.Mock(ok=True)) as post:
+            send_signal(dict(CFG, chart=False), "[TRADE] SHORT BTC · 4h pullback", pos, bars)
+            send_signal(CFG, "[TRADE] SHORT BTC · " + "x" * 1100, pos, bars)   # too long for a caption
+        self.assertTrue(all(c[0][0].endswith("/sendMessage") for c in post.call_args_list))
+        self.assertEqual(post.call_count, 2)
+

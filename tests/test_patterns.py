@@ -40,7 +40,11 @@ class PatternTest(unittest.TestCase):
                          "⭐ Quality: not scored (free-form pattern)\n\n🎯 Entry: 95\n💰 Target: 60\n\n"
                          "🕓 Read on 4h, drawn on 4h\n📝 wide swings")
         self.assertIn("confirmed", pats[1])
-        self.assertEqual(charts.call_count, 2)
+        self.assertEqual(charts.call_count, 0)                          # signal_only: no pictures
+        with mock.patch("kvbot.trend.ask_claude", return_value=dict(ans, patterns=[odd])), \
+                mock.patch("kvbot.trend.send_pattern_charts") as charts:
+            refresh_trend(dict(cfg, signal_only=False), db, b4, [], 5000, send)
+        self.assertEqual(charts.call_count, 1)                          # signal_only off: sent
         self.assertEqual(clean_patterns(None), [])
         wrong = dict(odd, kind="bear_flag")                                # 3 anchors needed, shape kept
         self.assertEqual(clean_patterns([dict(wrong, anchors=[pt(0, 1)])])[0]["kind"], "other")

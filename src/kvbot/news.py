@@ -118,7 +118,7 @@ def news_followup(cfg, db, now, send):
                       + f". No signals until {local_time(end, '%H:%M')}.")
         due = (t + RESULT_DELAY <= now <= t + 7200 and not st.get("done")
                and st.get("tries", 0) < RESULT_TRIES)
-        if due and cfg["events_source"] == "claude":
+        if due and cfg["events_source"] == "claude" and not cfg["signal_only"]:   # nobody reads it
             st["tries"] = st.get("tries", 0) + 1
             prompt = (f"Now is {iso(now)}. The release '{name}' was scheduled for {iso(t)}. Search the "
                       f"web for the published result. released = false if the figures are not out "
