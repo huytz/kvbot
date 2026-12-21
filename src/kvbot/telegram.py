@@ -7,7 +7,7 @@ import time
 
 import requests
 
-from .core import local_day, log
+from .core import local_day, log, say
 from .journal import meta_get, meta_set
 
 
@@ -45,9 +45,9 @@ def telegram(cfg, text, html=False, reply=False):
     return False
 
 
-def telegram_photo(cfg, path, caption=""):
+def telegram_photo(cfg, path, caption="", reply=False):
     """Send one image, True on success. Never logs the URL: it holds the token."""
-    if blocked(cfg, caption):
+    if not reply and blocked(cfg, caption):
         return True
     url = f"https://api.telegram.org/bot{cfg['telegram_token']}/sendPhoto"
     try:
@@ -188,11 +188,14 @@ def push(cfg, text):
 def resent(text):
     """Mark a delayed message on its first line, so the headline stays the signal."""
     head, _, rest = text.partition("\n")
-    return head + " · resent, delayed" + ("\n" + rest if rest else "")
+    return head + say(" · resent, delayed", " · gửi lại, bị trễ") + ("\n" + rest if rest else "")
+
+
+COMMANDS = ("/status", "/help", "/list", "/add", "/remove", "/check")
 
 
 def poll_commands(cfg, db, until, answer):
-    """Wait until `until`, answering /status and /help from the configured chat meanwhile."""
+    """Wait until `until`, answering commands from the configured chat meanwhile."""
     while True:
         left = until - time.time()
         if left <= 0:
@@ -206,6 +209,8 @@ def poll_commands(cfg, db, until, answer):
                              params={"timeout": wait, "offset": int(offset) if offset else -1,
                                      "allowed_updates": json.dumps(["message"])}, timeout=wait + 15)
             updates = r.json().get("result", []) if r.ok else None
+            if not r.ok:                                         # e.g. 409: another reader
+                log.warning("telegram commands refused: %s %s", r.status_code, r.text[:200])
         except (requests.RequestException, ValueError) as e:
             log.warning("telegram commands failed: %s", type(e).__name__)   # never the URL
             updates = None
@@ -214,11 +219,14 @@ def poll_commands(cfg, db, until, answer):
             continue
         for u in updates:
             msg = u.get("message") or {}
-            word = str(msg.get("text", "")).split("@")[0].split()[:1]
+            words = str(msg.get("text", "")).split()[:3]
+            word = words[0].split("@")[0] if words else ""
             mine = str((msg.get("chat") or {}).get("id")) == str(cfg["telegram_chat_id"])
-            if offset and mine and word and word[0] in ("/status", "/help"):   # backlog is skipped
-                log.info("COMMAND: %s", word[0])
-                telegram(cfg, answer(word[0]), reply=True)
+            if offset and mine and word in COMMANDS:             # backlog is skipped
+                log.info("COMMAND: %s", " ".join([word] + words[1:]))
+                text = answer(word, " ".join(words[1:]))
+                if text:                                         # None: the answer comes later
+                    telegram(cfg, text, reply=True)
         if updates:
             meta_set(db, "tg_offset", updates[-1]["update_id"] + 1)
         elif not offset:

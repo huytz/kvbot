@@ -1,0 +1,94 @@
+"""Tests for kvbot/elliott.py."""
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from kvbot import elliott
+from kvbot.config import DEFAULTS
+from kvbot.elliott import caption, clean, pivots_for, rule_breaks, send_wave_chart
+
+CFG = dict(DEFAULTS)
+D1 = 86400
+
+
+def bars_from(path):
+    """Daily candles walking through the given closes, 10 candles per leg."""
+    out, t, last = [], 1_700_000_000 - 1_700_000_000 % D1, path[0]
+    for target in path[1:]:
+        for k in range(1, 11):
+            c = last + (target - last) * k / 10
+            o = out[-1][4] if out else last
+            out.append((t, o, max(o, c) * 1.002, min(o, c) * 0.998, c, 1.0))
+            t += D1
+        last = target
+    return out
+
+
+IMPULSE = [100, 150, 125, 220, 180, 260, 200]                   # 0 1 2 3 4 5 then a drop
+
+
+class ElliottTest(unittest.TestCase):
+    def waves(self, prices, labels="012345"):
+        return [{"label": lab, "price": p} for lab, p in zip(labels, prices)]
+
+    def test_impulse_rules(self):
+        self.assertEqual(rule_breaks(self.waves([100, 150, 125, 220, 180, 260])), [])
+        self.assertEqual(rule_breaks(self.waves([100, 150, 90, 220])), ["wave 2 passes the start of wave 1"])
+        self.assertEqual(rule_breaks(self.waves([100, 150, 125, 220, 140, 260])),
+                         ["wave 4 enters the range of wave 1"])
+        self.assertEqual(rule_breaks(self.waves([100, 150, 125, 160, 152, 230])), ["wave 3 is the shortest"])
+        self.assertEqual(rule_breaks(self.waves([260, 200, 230, 120, 150, 90])), [])      # impulse down
+        self.assertEqual(rule_breaks(self.waves([260, 200, 270, 120])), ["wave 2 passes the start of wave 1"])
+        self.assertEqual(rule_breaks(self.waves([1, 2, 3], "ABC")), [])
+
+    def test_labels_must_point_at_real_pivots_in_order(self):
+        piv = [(i * D1, "L" if i % 2 == 0 else "H", 10.0 + i) for i in range(6)]
+        ans = {"waves": [{"pivot": 1, "label": "0"}, {"pivot": 9, "label": "1"}, {"pivot": 3, "label": "1"},
+                         {"pivot": 2, "label": "2"}, {"pivot": 4, "label": "Z"}],
+               "current_wave": "wave 2", "direction": "up", "invalidation": -5, "target": 20, "confidence": 3}
+        view = clean(ans, piv)
+        self.assertEqual([(w["pivot"], w["label"]) for w in view["waves"]], [(1, "0"), (3, "1")])
+        self.assertEqual((view["invalidation"], view["target"], view["confidence"]), (None, 20.0, 1.0))
+        with self.assertRaises(ValueError):
+            clean({"waves": [{"pivot": 1, "label": "0"}]}, piv)
+
+    def test_chart_and_caption_from_a_claude_answer(self):
+        bars = bars_from(IMPULSE)
+        piv, _ = pivots_for(bars)
+        self.assertEqual([round(p[2]) for p in piv[:6]], [100, 150, 125, 220, 180, 261])
+        ans = {"waves": [{"pivot": i, "label": str(i)} for i in range(6)], "structure": "impulse up done",
+               "current_wave": "wave A of a correction", "direction": "down", "next": "B up, then C",
+               "invalidation": 261, "target": 170, "alternate": "wave 4 of a larger impulse", "confidence": 0.55}
+        sent = []
+        with mock.patch.object(elliott, "fetch_klines", return_value=bars) as f, \
+                mock.patch.object(elliott, "ask_claude", return_value=ans) as ask:
+            send_wave_chart(CFG, "STRKUSDT", "1d",
+                            lambda c, path, cap: sent.append((os.path.getsize(path), cap)) or True,
+                            lambda c, text: sent.append(text))
+        self.assertEqual(f.call_args[0][:2], ("STRKUSDT", "1d"))
+        self.assertIn("#0 ", ask.call_args[0][1])
+        size, cap = sent[0]
+        self.assertGreater(size, 20_000)                          # a real image was drawn
+        self.assertTrue(cap.startswith("Elliott count · STRK 1d · confidence 55%\nNow: wave A of a correction (down)"))
+        self.assertIn("Invalid above 261 · target 170", cap)
+        self.assertIn("Rule check: impulse rules hold", cap)
+        self.assertLess(len(cap), 1000)
+
+    def test_a_failure_becomes_one_line(self):
+        sent = []
+        with mock.patch.object(elliott, "fetch_klines", side_effect=RuntimeError("no data")):
+            send_wave_chart(CFG, "NOPEUSDT", "1w", lambda *a: sent.append(a) or True,
+                            lambda c, text: sent.append(text))
+        self.assertEqual(sent, ["No Elliott chart for NOPE 1w: no data"])
+
+    def test_broken_rules_are_said_in_the_caption(self):
+        view = {"waves": [dict(w, pivot=i, ts=i, kind="H") for i, w in
+                          enumerate(self.waves([100, 150, 90, 220]))],
+                "structure": "", "current_wave": "wave 4", "direction": "up", "next": "", "alternate": "",
+                "invalidation": None, "target": None, "confidence": 0.4}
+        self.assertIn("Rule check: BROKEN, wave 2 passes the start of wave 1", caption("BTCUSDT", "1w", view))
+
+
+if __name__ == "__main__":
+    unittest.main()

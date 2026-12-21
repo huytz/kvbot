@@ -1,19 +1,24 @@
 """The running bot: one pass per 15m close, housekeeping and the loop."""
 
+import os
+import threading
 import time
 
 import requests
 
-from .core import M15, fmt, iso, local_day, local_time, log
-from .config import config_problems, load_config
+from .core import M15, fmt, iso, local_day, local_time, log, say
+from .core import word as tr
+from .config import config_problems, load_config, save_key
 from .market import fetch_klines
 from .journal import book_line, meta_get, meta_set, metrics_line, stats
-from .telegram import TRADE, deliver, flush_outbox, ops, once_a_day, poll_commands, push, telegram, tg_ready
+from .telegram import (TRADE, deliver, flush_outbox, ops, once_a_day, poll_commands, push, telegram,
+                       telegram_photo, tg_ready)
+from .elliott import FRAMES, send_wave_chart
 from .news import all_events, big_events, news_followup, next_news_wake, refresh_calendar
 from .trend import get_view, refresh_trend, view_cfg, views_report
 from .strategies.keyvolume import run_pass
 from .chart import TREND_TEXT, send_chart, send_signal
-from .strategies.pullback import open_line, pb_stops, pullback_pass
+from .strategies.pullback import WARMUP, open_line, pb_stops, pullback_pass
 
 
 def run_cfg(cfg, db, now):
@@ -64,10 +69,22 @@ def daily_text(cfg, db):
     return "\n".join(rows + ["  " + open_line(r) for r in pb])
 
 
+def book_vi(done):
+    wins, total = sum(t["result_r"] > 0 for t in done), sum(t["result_r"] for t in done)
+    return (f"Đã đóng {len(done)} lệnh · thắng {wins * 100 // max(1, len(done))}% · tổng {total:+.2f}R"
+            if done else "Chưa có lệnh nào đóng")
+
+
 def status_text(cfg, db, word="/status"):
     """Answer to a command from the chat: what is open, the closed book, when the bot last ran."""
     if word == "/help":
-        return "/status: open signals, closed results and the last run. Signals arrive by themselves."
+        return say(
+            "/status: open signals, closed results and the last run. Signals arrive by themselves.\n"
+            "/list: the watched symbols · /add STRK · /remove STRK\n"
+            "/check STRK: an Elliott wave count chart of any symbol (1d; /check STRK 1w for weekly)",
+            "/status: lệnh đang mở, kết quả đã đóng và lần chạy gần nhất. Tín hiệu tự gửi về.\n"
+            "/list: các mã đang theo dõi · /add STRK · /remove STRK\n"
+            "/check STRK: hình đếm sóng Elliott của một mã bất kỳ (khung 1d; /check STRK 1w cho khung tuần)")
     rows = db.execute("SELECT * FROM pullback ORDER BY entry_ts").fetchall()
     opn = [open_line(r) for r in rows if r["status"] == "open"]
     done = [{"status": "tp" if r["result_r"] > 0 else "sl", "result_r": r["result_r"],
@@ -75,11 +92,101 @@ def status_text(cfg, db, word="/status"):
     last = int(meta_get(db, "last_pass", 0))
     view = get_view(db) if cfg["trend"] == "auto" else None
     return "\n".join(
-        [f"Status · last run {local_time(last) if last else 'never'} · "
-         f"{len(db.execute('SELECT 1 FROM outbox').fetchall())} message(s) waiting"]
-        + (opn or ["No open signal"]) + [" ".join(metrics_line("closed", done).split())]
-        + ([f"Trend view of {cfg['symbol']}: {view['trend']} ({view['source']}, "
+        [f"{say('Status · last run', 'Trạng thái · chạy gần nhất')} "
+         f"{local_time(last) if last else say('never', 'chưa chạy')} · "
+         f"{len(db.execute('SELECT 1 FROM outbox').fetchall())} {say('message(s) waiting', 'tin đang chờ gửi')}"]
+        + (opn or [say("No open signal", "Không có lệnh mở")]) + [say(" ".join(metrics_line("closed", done).split()), book_vi(done))]
+        + ([f"{say('Trend view of', 'Xu hướng')} {cfg['symbol']}: {tr(view['trend'])} ({view['source']}, "
             f"{local_time(view['ts'])})"] if view else []))
+
+
+MAX_SYMBOLS = 15
+
+
+def watchlist(cfg, db, word, arg):
+    """/list, /add SYM, /remove SYM: edit pullback_symbols in the config file from the chat."""
+    syms = list(cfg["pullback_symbols"])
+    if word == "/list":
+        return say("Watching (4h pullback): ", "Đang theo dõi (4h pullback): ") + ", ".join(syms)
+    sym = symbol_of(arg)
+    if not sym:
+        return f"{say('Usage', 'Cách dùng')}: {word} STRK"
+    if word == "/add":
+        if sym in syms:
+            return say(f"{sym} is already watched", f"{sym} đã có trong danh sách")
+        if len(syms) >= MAX_SYMBOLS:
+            return say(f"The list is full ({MAX_SYMBOLS} symbols): /remove one first",
+                       f"Danh sách đã đầy ({MAX_SYMBOLS} mã): /remove bớt một mã trước")
+        try:
+            bars = fetch_klines(sym, "4h", 999, int(time.time()), cfg["pullback_market"])
+        except Exception:                                # noqa: BLE001
+            return say(f"{sym} was not found on Binance ({cfg['pullback_market']}): not added",
+                       f"Không tìm thấy {sym} trên Binance ({cfg['pullback_market']}): chưa thêm")
+        if len(bars) < WARMUP + 10:
+            return say(f"{sym} has only {len(bars)} 4h candles, EMA200 needs {WARMUP + 10}: not added",
+                       f"{sym} mới có {len(bars)} nến 4h, EMA200 cần {WARMUP + 10}: chưa thêm")
+        syms.append(sym)
+        note = say(f"Added {sym}: watched from the next 4h close. Not backtested, treat its signals with care",
+                   f"Đã thêm {sym}: theo dõi từ lần đóng nến 4h kế tiếp. Chưa backtest, cẩn trọng với tín hiệu")
+    else:
+        if sym not in syms:
+            return say(f"{sym} is not in the list", f"{sym} không có trong danh sách")
+        if db.execute("SELECT 1 FROM pullback WHERE symbol=? AND status='open'", (sym,)).fetchone():
+            return say(f"{sym} has an open signal: remove it after that closes",
+                       f"{sym} đang có lệnh mở: bỏ sau khi lệnh đóng")
+        if len(syms) == 1:
+            return say("The last symbol cannot be removed", "Không thể bỏ mã cuối cùng")
+        syms.remove(sym)
+        note = say(f"Removed {sym}", f"Đã bỏ {sym}")
+    if not cfg.get("_path") or not os.path.exists(cfg["_path"]):
+        return say("No config file to save to: nothing changed", "Không có file cấu hình để lưu: chưa đổi gì")
+    save_key(cfg["_path"], "pullback_symbols", syms)
+    cfg["pullback_symbols"] = syms
+    return f"{note}\n{say('Watching', 'Đang theo dõi')}: " + ", ".join(syms)
+
+
+def symbol_of(arg):
+    sym = arg.upper()
+    sym = sym if sym.endswith("USDT") else sym + "USDT"
+    return sym if arg and sym.isalnum() and len(sym) <= 20 else None
+
+
+DRAWING = threading.Lock()                               # one Elliott chart at a time
+
+
+def start_wave_chart(cfg, sym, tf):
+    """Draw the Elliott chart in the background (the Claude call takes a minute or two)."""
+    if not DRAWING.acquire(blocking=False):
+        return say("Elliott chart: another one is being drawn, ask again in a minute",
+                   "Hình sóng Elliott: đang vẽ một hình khác, hỏi lại sau một phút")
+
+    def work(c=dict(cfg)):
+        try:
+            send_wave_chart(c, sym, tf, lambda c, path, cap: telegram_photo(c, path, cap, reply=True),
+                            lambda c, text: telegram(c, text, reply=True))
+        finally:
+            DRAWING.release()
+
+    threading.Thread(target=work, daemon=True).start()
+    return None                                          # the picture follows by itself
+
+
+def check(cfg, db, arg):
+    """/check SYM [1d|1w]: an Elliott count chart of any symbol; the picture is the whole answer."""
+    parts = arg.split()
+    sym, tf = symbol_of(parts[0] if parts else ""), (parts[1].lower() if len(parts) > 1 else "1d")
+    if not sym or tf not in FRAMES:
+        return say("Usage: /check STRK or /check STRK 1w", "Cách dùng: /check STRK hoặc /check STRK 1w")
+    return start_wave_chart(cfg, sym, tf)
+
+
+def command(cfg, db, word, arg=""):
+    """Answer one chat command."""
+    if word == "/check":
+        return check(cfg, db, arg)
+    if word in ("/list", "/add", "/remove"):
+        return watchlist(cfg, db, word, arg)
+    return status_text(cfg, db, word)
 
 
 def ping(cfg):
@@ -191,7 +298,7 @@ def watch_stops(cfg, db, until):
         if now >= until:
             return
         wake = min(until, (int(now) // 60 + 1) * 60 + 5)   # 5 s after each 1m close
-        poll_commands(cfg, db, wake, lambda word: status_text(cfg, db, word))
+        poll_commands(cfg, db, wake, lambda word, arg: command(cfg, db, word, arg))
         if wake < until and cfg["pullback"]:
             try:
                 pb_stops(cfg, db, int(time.time()), push)

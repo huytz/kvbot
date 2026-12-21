@@ -3,7 +3,7 @@
 import os
 import tempfile
 
-from .core import H4, M15, OPEN, fmt, local_time, log
+from .core import fmt, H4, local_time, log, M15, OPEN, places, say
 from .market import Series
 from .telegram import CAPTION_MAX, push, telegram_photo, tg_ready
 from .news import QUIET_BEFORE, big_events
@@ -87,17 +87,22 @@ def position_data(pos, bars):
     k = max(0, len(bars) - POSITION_BARS)
     sign = 1 if pos["side"] == "long" else -1
     risk = abs(pos["entry"] - pos["sl"])
-    d = 2 if pos["entry"] < 100 else 0
+    d = places(pos["entry"])
     return {"bars": bars[k:], "ema": E[k:], "rsi": R[k:], "side": pos["side"], "digits": d,
             "entry": pos["entry"], "sl": pos["sl"], "target": pos["entry"] + sign * GUIDE_R * risk,
-            "sl_text": f"Stop {fmt(pos['sl'], d)} ({risk / pos['entry'] * 100:.1f}%)",
-            "target_text": f"{GUIDE_R:.0f}R guide {fmt(pos['entry'] + sign * GUIDE_R * risk, d)} "
-                           f"· no TP, stop trails",
+            "sl_text": f"{say('Stop', 'Cắt lỗ')} {fmt(pos['sl'], d)} ({risk / pos['entry'] * 100:.1f}%)",
+            "target_text": f"{say(f'{GUIDE_R:.0f}R guide', f'Mốc {GUIDE_R:.0f}R')} "
+                           f"{fmt(pos['entry'] + sign * GUIDE_R * risk, d)} "
+                           f"· {say('no TP, stop trails', 'không TP, SL dời theo giá')}",
+            "entry_text": say("Entry", "Vào"),
             "step": bars[1][0] - bars[0][0], "mark": f"{pos['symbol']}, 4h",
             "title": f"{pos['side'].upper()} {pb_name(pos)} · 4h pullback",
-            "subtitle": f"{pos['symbol']} 4h · entry candle closed {local_time(bars[-1][0] + H4)}",
-            "footer": "Binance 4h candles, times in UTC+7. Green box = reward guide, red box = risk "
-                      "to the stop. Signal only, not investment advice."}
+            "subtitle": f"{pos['symbol']} 4h · {say('entry candle closed', 'nến vào lệnh đóng lúc')} "
+                        f"{local_time(bars[-1][0] + H4)}",
+            "footer": say("Binance 4h candles, times in UTC+7. Green box = reward guide, red box = risk "
+                          "to the stop. Signal only, not investment advice.",
+                          "Nến 4h Binance, giờ UTC+7. Ô xanh = mốc lợi nhuận tham khảo, ô đỏ = rủi ro tới "
+                          "điểm cắt lỗ. Chỉ là tín hiệu, không phải lời khuyên đầu tư.")}
 
 
 def send_signal(cfg, text, pos=None, bars=None):

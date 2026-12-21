@@ -5,7 +5,7 @@ Short: close below EMA200 and RSI(14) crosses back down through 60.
 Entry at the signal candle close. Stop beyond the last 6 candles' extreme
 plus 0.5 x ATR, then trailed 3 x ATR from the best close. One position per symbol."""
 
-from ..core import D1, H4, fmt, iso, local_time, log
+from ..core import D1, fmt, H4, iso, local_time, log, places, say
 from ..market import agg, fetch_klines, read_csv
 from ..journal import meta_get, meta_set, metrics_line
 from ..telegram import TRADE
@@ -129,18 +129,22 @@ def pb_head(pos):
 
 def pb_line(pos, text):
     """A follow-up of one signal: its headline, then what happened to it."""
-    d = 2 if pos["entry"] < 100 else 0
-    return f"{pb_head(pos)}\n{text} · entry was {fmt(pos['entry'], d)}"
+    d = places(pos["entry"])
+    return f"{pb_head(pos)}\n{text} · {say('entry was', 'giá vào')} {fmt(pos['entry'], d)}"
 
 
 def open_line(pos):
     """One line for the daily message about an open position."""
-    d = 2 if pos["entry"] < 100 else 0
-    return (f"4h pullback · {pos['side'].upper()} {pb_name(pos)} · open from {fmt(pos['entry'], d)} · "
+    d = places(pos["entry"])
+    return (f"4h pullback · {pos['side'].upper()} {pb_name(pos)} · {say('open from', 'mở từ')} {fmt(pos['entry'], d)} · "
             f"SL {fmt(pos['sl'], d)}")
 
 
 FOOTER = "\n(signal only, not investment advice)"
+
+
+def footer():
+    return say(FOOTER, "\n(chỉ là tín hiệu, không phải lời khuyên đầu tư)")
 
 
 def pb_symbol(cfg, db, sym, bars, catchup=6, explain=None, drawn=None, queued=None):
@@ -165,8 +169,8 @@ def pb_symbol(cfg, db, sym, bars, catchup=6, explain=None, drawn=None, queued=No
             db.execute("UPDATE pullback SET status='closed', exit=?, exit_ts=?, result_r=?, sl=?, "
                        "best=?, last_ts=? WHERE id=?", (hit[1], bars[j][0] + H4, round(r, 3),
                                                          pos["sl"], pos["best"], pos["last_ts"], pos["id"]))
-            lines.append(pb_line(pos, f"Closed at {fmt(hit[1], 2 if hit[1] < 100 else 0)} · "
-                                      f"{r:+.2f}R · held {days:.1f} days"))
+            lines.append(pb_line(pos, f"{say('Closed at', 'Đóng ở')} {fmt(hit[1], places(hit[1]))} · {r:+.2f}R · "
+                                      f"{say('held', 'giữ')} {days:.1f} {say('days', 'ngày')}"))
             pos = None
         s = signal(bars, ind, j)
         if s and s[1] != bars[j][4]:
@@ -177,32 +181,37 @@ def pb_symbol(cfg, db, sym, bars, catchup=6, explain=None, drawn=None, queued=No
                              [pos[k] for k in PB_COLS] + [pos["sl"]])
             pos["id"] = cur.lastrowid
             risk = abs(pos["entry"] - pos["sl"]) / pos["entry"] * 100
-            d = 2 if pos["entry"] < 100 else 0
+            d = places(pos["entry"])
             E, R = ind[0][j], ind[1]
-            how = ("above", "rose back up through", RSI_LONG) if pos["side"] == "long" \
-                else ("below", "fell back down through", RSI_SHORT)
-            why = [f"• Setup: 4h close {fmt(pos['entry'], d)} {how[0]} EMA200 {fmt(E, d)}; "
-                   f"RSI(14) {how[1]} {how[2]} ({R[j - 1]:.0f} → {R[j]:.0f})"]
+            how = (say("above", "trên"), say("rose back up through", "tăng cắt lên lại"), RSI_LONG) \
+                if pos["side"] == "long" else \
+                (say("below", "dưới"), say("fell back down through", "giảm cắt xuống lại"), RSI_SHORT)
+            why = [f"• {say('Setup: 4h close', 'Điều kiện: nến 4h đóng')} {fmt(pos['entry'], d)} {how[0]} "
+                   f"EMA200 {fmt(E, d)}; RSI(14) {how[1]} {how[2]} ({R[j - 1]:.0f} → {R[j]:.0f})"]
             why += explain(pos["side"], bars[j][0] + H4) if explain else []
             late = (len(bars) - 1 - j) * 4                       # hours since that candle closed
             if late:
-                why.append(f"• LATE: this candle closed at {local_time(bars[j][0] + H4)}, the bot was "
-                           f"not running then. Last close is {fmt(bars[-1][4], d)}: check the price first")
+                when, last = local_time(bars[j][0] + H4), fmt(bars[-1][4], d)
+                why.append(say(f"• LATE: this candle closed at {when}, the bot was not running then. "
+                               f"Last close is {last}: check the price first",
+                               f"• TRỄ: nến này đóng lúc {when}, lúc đó bot không chạy. "
+                               f"Giá đóng gần nhất là {last}: xem giá trước khi vào"))
             lines.append("\n".join([
-                pb_head(pos) + (f" · LATE by {late}h" if late else ""),
-                f"Entry {fmt(pos['entry'], d)} · SL {fmt(pos['sl'], d)} ({risk:.1f}%) · trailing 3×ATR, no TP",
-                "", "Why this signal"] + why))
+                pb_head(pos) + (f" · {say('LATE by', 'TRỄ')} {late}h" if late else ""),
+                f"{say('Entry', 'Vào')} {fmt(pos['entry'], d)} · SL {fmt(pos['sl'], d)} ({risk:.1f}%) · "
+                + say("trailing 3×ATR, no TP", "SL dời theo 3×ATR, không TP"),
+                "", say("Why this signal", "Lý do")] + why))
             if drawn is not None:
                 drawn[lines[-1]] = (dict(pos), bars[:j + 1])
     if pos and todo:
         a = ind[2][todo[-1]] or 0
         if abs(pos["sl"] - pos["sl_sent"]) >= 0.5 * a:          # tell only meaningful stop moves
-            lines.append(pb_line(pos, f"Stop moved to {fmt(pos['sl'], 2 if pos['sl'] < 100 else 0)}"))
+            lines.append(pb_line(pos, f"{say('Stop moved to', 'Dời SL về')} {fmt(pos['sl'], 2 if pos['sl'] < 100 else 0)}"))
             pos["sl_sent"] = pos["sl"]
         db.execute("UPDATE pullback SET sl=?, best=?, last_ts=?, sl_sent=? WHERE id=?",
                    (pos["sl"], pos["best"], pos["last_ts"], pos["sl_sent"], pos["id"]))
     for text in lines:                                           # same commit as the position
-        cur = db.execute("INSERT INTO outbox(text) VALUES(?)", (text + FOOTER,))
+        cur = db.execute("INSERT INTO outbox(text) VALUES(?)", (text + footer(),))
         if queued is not None:
             queued[text] = cur.lastrowid
     if todo:
@@ -228,9 +237,9 @@ def pb_stops(cfg, db, now, send):
         if not hit:
             continue
         r = result_r(pos, pos["sl"], pb_cost(cfg))
-        d = 2 if pos["sl"] < 100 else 0
-        text = pb_line(pos, f"Closed at {fmt(pos['sl'], d)} · {r:+.2f}R · held "
-                            f"{(hit[0][0] + 60 - pos['entry_ts'] - H4) / D1:.1f} days") + FOOTER
+        d = places(pos["sl"])
+        text = pb_line(pos, f"{say('Closed at', 'Đóng ở')} {fmt(pos['sl'], d)} · {r:+.2f}R · {say('held', 'giữ')} "
+                            f"{(hit[0][0] + 60 - pos['entry_ts'] - H4) / D1:.1f} {say('days', 'ngày')}") + footer()
         db.execute("UPDATE pullback SET status='closed', exit=?, exit_ts=?, result_r=? WHERE id=?",
                    (pos["sl"], hit[0][0] + 60, round(r, 3), pos["id"]))
         cur = db.execute("INSERT INTO outbox(text) VALUES(?)", (text,))
@@ -259,8 +268,8 @@ def pullback_pass(cfg, db, now, send, picture=None):
             failed = True                                        # the other symbols still run
             continue
         for text in lines:                                       # one message per signal
-            ok = picture(cfg, text + FOOTER, *drawn[text]) if picture and text in drawn \
-                else send(cfg, text + FOOTER)
+            ok = picture(cfg, text + footer(), *drawn[text]) if picture and text in drawn \
+                else send(cfg, text + footer())
             if ok is not False:
                 db.execute("DELETE FROM outbox WHERE id=?", (queued[text],))
                 db.commit()

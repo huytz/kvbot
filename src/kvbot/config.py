@@ -3,7 +3,7 @@
 import json
 import os
 
-from .core import ts_of
+from .core import ts_of, LANG
 
 
 DEFAULTS = {
@@ -52,6 +52,7 @@ DEFAULTS = {
     "healthcheck_url": "",           # pinged after every good pass (dead-man's switch); "" = off
     "events_source": "manual",       # manual | claude (calendar and results by web search)
     "calendar_refresh_hours": 12,    # claude: hours between two calendar look-ups
+    "language": "en",                # texts of signals and answers: en | vi
     "chart": True,                   # send a chart image with signals and the daily message
     "chart_bars": 150,               # 15m candles shown on the chart
     "events": [],                    # [{"name":"FED","time_utc":"2026-12-16T19:00:00Z","importance":3,"fomc":true}]
@@ -66,6 +67,7 @@ def load_config(path):
     cfg["telegram_token"] = os.environ.get("TELEGRAM_TOKEN", cfg["telegram_token"])
     cfg["telegram_chat_id"] = os.environ.get("TELEGRAM_CHAT_ID", cfg["telegram_chat_id"])
     cfg["trend"] = str(cfg["trend"]).strip().lower()
+    LANG[0] = cfg["language"] if cfg["language"] in ("en", "vi") else "en"
     db = str(cfg["db_path"])
     if path and db != ":memory:" and not os.path.isabs(db):
         cfg["db_path"] = os.path.join(os.path.dirname(os.path.abspath(path)), db)
@@ -85,6 +87,8 @@ def config_problems(cfg):
         out.append("invalidation_4h_close must be a number or null")
     if cfg["events_source"] not in ("manual", "claude"):
         out.append(f"events_source '{cfg['events_source']}' is not valid (manual / claude)")
+    if cfg["language"] not in ("en", "vi"):
+        out.append(f"language '{cfg['language']}' is not valid (en / vi)")
     syms = cfg["pullback_symbols"]
     if not isinstance(syms, list) or not all(isinstance(s, str) and s.isalnum() for s in syms):
         out.append("pullback_symbols must be a list of symbols like \"BTCUSDT\"")
@@ -107,3 +111,16 @@ def config_problems(cfg):
         except Exception:                                        # noqa: BLE001
             out.append(f"malformed event: {json.dumps(ev, ensure_ascii=False)[:80]}")
     return out
+
+
+def save_key(path, key, value):
+    """Set one key in the config file, leaving the others as they are (atomic write)."""
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+    raw[key] = value
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(raw, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.chmod(tmp, os.stat(path).st_mode)
+    os.replace(tmp, path)

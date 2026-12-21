@@ -76,7 +76,7 @@ class OnceTest(unittest.TestCase):
 
         with mock.patch("kvbot.telegram.requests.get", get), \
                 mock.patch("kvbot.telegram.telegram", lambda c, t, html=False, reply=False: sent.append(t) or True):
-            poll_commands(CFG, db, real.time() + 0.15, lambda w: status_text(CFG, db, w))
+            poll_commands(CFG, db, real.time() + 0.15, lambda w, a: status_text(CFG, db, w))
         self.assertEqual(calls[0]["offset"], -1)                  # first run: the backlog is skipped
         self.assertEqual(calls[-1]["offset"], 10)
         self.assertEqual(len(sent), 1)                            # the other chat gets no answer
@@ -173,3 +173,61 @@ class WatchStopsTest(unittest.TestCase):
             app.watch_stops({"pullback": True}, None, 900_000 + 200)
         self.assertEqual([c[0][2] for c in stops.call_args_list], [900_065, 900_125, 900_185])
         self.assertEqual(clock[0], 900_200)
+
+
+class WatchlistTest(unittest.TestCase):
+    def test_add_and_remove_edit_the_config_file_only(self):
+        import json
+        from kvbot import app
+        from kvbot.config import load_config
+        from kvbot.strategies.pullback import WARMUP
+        db = open_db(":memory:")
+        bars = [(i * 14400, 1, 1, 1, 1, 1.0) for i in range(WARMUP + 10)]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.json")
+            with open(path, "w") as f:
+                json.dump({"telegram_token": "T", "pullback_symbols": ["BTCUSDT"]}, f)
+            cfg = load_config(path)
+            def read():
+                with open(path, encoding="utf-8") as f:
+                    return json.load(f)
+            with mock.patch.object(app, "fetch_klines", return_value=bars) as f:
+                self.assertIn("Added STRKUSDT", app.command(cfg, db, "/add", "strk"))
+                self.assertEqual(f.call_args[0][0], "STRKUSDT")
+                self.assertIn("already", app.command(cfg, db, "/add", "STRKUSDT"))
+                f.return_value = bars[:50]
+                self.assertIn("not added", app.command(cfg, db, "/add", "NEW"))
+                f.side_effect = RuntimeError("no data")
+                self.assertIn("not found", app.command(cfg, db, "/add", "NOPE"))
+            self.assertIn("Usage", app.command(cfg, db, "/add", "a/b"))
+            self.assertEqual(read(), {"telegram_token": "T", "pullback_symbols": ["BTCUSDT", "STRKUSDT"]})
+            self.assertEqual(cfg["pullback_symbols"], ["BTCUSDT", "STRKUSDT"])
+            self.assertEqual(app.command(cfg, db, "/list"), "Watching (4h pullback): BTCUSDT, STRKUSDT")
+            db.execute("INSERT INTO pullback(symbol, side, entry_ts, entry, sl0, sl, best, last_ts, "
+                       "sl_sent, status) VALUES('STRKUSDT','short',1,2,3,3,2,1,3,'open')")
+            self.assertIn("open signal", app.command(cfg, db, "/remove", "STRK"))
+            db.execute("UPDATE pullback SET status='closed'")
+            self.assertIn("Removed STRKUSDT", app.command(cfg, db, "/remove", "STRK"))
+            self.assertIn("not in the list", app.command(cfg, db, "/remove", "STRK"))
+            self.assertIn("last symbol", app.command(cfg, db, "/remove", "BTC"))
+            self.assertEqual(read()["pullback_symbols"], ["BTCUSDT"])
+            self.assertEqual(config_problems(load_config(path)), [])
+
+    def test_check_answers_with_the_elliott_picture_only(self):
+        from kvbot import app
+        db = open_db(":memory:")
+        with mock.patch.object(app, "send_wave_chart") as draw:
+            self.assertIsNone(app.command(CFG, db, "/check", "strk 1W"))   # no text: the picture is it
+            for _ in range(200):
+                if draw.called and app.DRAWING.acquire(blocking=False):
+                    app.DRAWING.release()
+                    break
+                __import__("time").sleep(0.01)
+        self.assertEqual(draw.call_args[0][1:3], ("STRKUSDT", "1w"))
+        app.DRAWING.acquire()
+        try:
+            self.assertIn("another one is being drawn", app.command(CFG, db, "/check", "btc"))
+        finally:
+            app.DRAWING.release()
+        self.assertTrue(app.command(CFG, db, "/check", "").startswith("Usage: /check STRK"))
+        self.assertTrue(app.command(CFG, db, "/check", "strk 5m").startswith("Usage"))

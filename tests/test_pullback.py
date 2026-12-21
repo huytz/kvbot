@@ -149,3 +149,40 @@ class DeliveryTest(unittest.TestCase):
             pb_stops(CFG, db, now, lambda c, t: sent.append(t))
         f.assert_not_called()
 
+
+class VietnameseTest(unittest.TestCase):
+    def setUp(self):
+        from kvbot import core
+        core.LANG[0] = "vi"
+        self.addCleanup(core.LANG.__setitem__, 0, "en")
+
+    def test_signal_texts_are_vietnamese_under_the_same_headline(self):
+        from kvbot.telegram import SIGNAL
+        bars, db = walk(), open_db(":memory:")
+        k = first_entry(bars)
+        entry = pb_symbol(CFG, db, "AAAUSDT", bars[:k + 1])[0]
+        self.assertTrue(SIGNAL.match(entry))                      # the guard still lets it through
+        head, line, _, why, setup = entry.split("\n")[:5]
+        self.assertTrue(head.endswith("· 4h pullback"))
+        self.assertTrue(line.startswith("Vào ") and line.endswith("SL dời theo 3×ATR, không TP"))
+        self.assertEqual(why, "Lý do")
+        self.assertTrue(setup.startswith("• Điều kiện: nến 4h đóng "))
+        row = db.execute("SELECT text FROM outbox").fetchone()
+        self.assertTrue(row["text"].endswith("(chỉ là tín hiệu, không phải lời khuyên đầu tư)"))
+        self.assertEqual(verdict("up", "short"), "⚠ NGƯỢC tín hiệu này")
+        self.assertEqual(verdict("down", "short"), "đồng thuận")
+
+    def test_language_comes_from_the_config(self):
+        import os
+        import tempfile
+        from kvbot import core
+        from kvbot.config import config_problems, load_config
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.json")
+            for lang, want in (("en", "en"), ("vi", "vi"), ("fr", "en")):
+                with open(path, "w") as f:
+                    json.dump({"language": lang}, f)
+                cfg = load_config(path)
+                self.assertEqual(core.LANG[0], want)
+        self.assertEqual(config_problems(cfg), ["language 'fr' is not valid (en / vi)"])
+

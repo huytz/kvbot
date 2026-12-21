@@ -3,7 +3,7 @@
 import json
 from datetime import datetime, timezone
 
-from .core import D1, fmt, local_time, log
+from .core import D1, fmt, local_time, log, say
 from .journal import meta_get, meta_set
 from .telegram import once_a_day
 from .claude import ask_claude
@@ -84,7 +84,7 @@ CLAUDE_SYSTEM = (
     "never the shortest, wave 4 does not enter wave 1 territory in an impulse.\n"
     "- A previous view may be given. Keep its trend and invalidation unless price has "
     "invalidated it or a clearly better count exists: the bot must not flip-flop.\n"
-    "- count_1d, count_4h: one short sentence each. reason: English, at most 200 characters.\n"
+    "- count_1d, count_4h: one short sentence each. reason: {lang}, at most 200 characters.\n"
     "- patterns: classical chart patterns that are clearly visible on 4h or 1d. timeframe = "
     "where you read it; it is always drawn on 4h candles, so every anchor must lie inside the "
     "4h data given. Give up to 3 candidate readings; when the same candles can be read two ways "
@@ -106,7 +106,7 @@ CLAUDE_SYSTEM = (
     "  other: 2 to 8 turning points; also give level and target yourself.\n"
     "name = the usual name of the pattern. status, level and target are only used for kind "
     "'other'; give your best estimate otherwise. direction = the side the pattern is expected "
-    "to break. note = English, at most 120 characters, the key dates or prices.")
+    "to break. note = {lang}, at most 120 characters, the key dates or prices.")
 CLAUDE_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["trend_1d", "trend_4h", "trend", "invalidation_4h_close",
@@ -187,7 +187,9 @@ def refresh_trend(cfg, db, b4, b1, now, send):
     view = None
     if cfg["trend_source"] == "claude":
         try:
-            view = check_view(ask_claude(cfg, claude_prompt(cfg, b4, b1, prev), CLAUDE_SYSTEM, CLAUDE_SCHEMA),
+            view = check_view(ask_claude(cfg, claude_prompt(cfg, b4, b1, prev),
+                                         CLAUDE_SYSTEM.replace("{lang}", say("English", "Vietnamese")),
+                                         CLAUDE_SCHEMA),
                               b4[-1][4])
             settle_patterns(view["patterns"], b4, (prev or {}).get("patterns", []))
         except Exception as e:                                   # noqa: BLE001

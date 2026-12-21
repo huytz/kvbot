@@ -284,7 +284,7 @@ def render_position(d, path):
                              (sl, d["sl_text"], D_DOWN, "top" if long else "bottom")):
         ax.text(x0 + w, y, text, color=col, fontsize=11, fontweight="bold", ha="right", va=va,
                 zorder=7, bbox={"boxstyle": "square,pad=0.25", "fc": D_BG, "ec": "none", "alpha": 0.8})
-    ax.text(x0 - 1, entry, f"Entry {num(entry, d['digits'])} ", color=D_INK, fontsize=11,
+    ax.text(x0 - 1, entry, f"{d.get('entry_text', 'Entry')} {num(entry, d['digits'])} ", color=D_INK, fontsize=11,
             fontweight="bold", ha="right", va="center", zorder=7,
             bbox={"boxstyle": "square,pad=0.2", "fc": D_BG, "ec": "none", "alpha": 0.8})
     price = bars[-1][4]
@@ -330,3 +330,69 @@ def render_position(d, path):
     fig.savefig(path, dpi=110, facecolor=D_BG)
     plt.close(fig)
     return path
+
+
+def render_waves(d, path):
+    """Dark chart of an Elliott count: candles, the labelled swings, invalidation and target."""
+    bars, n = d["bars"], len(d["bars"])
+    pad = max(10, n // 7)
+    fig, ax = plt.subplots(figsize=(14, 8.4), facecolor=D_BG)
+    ax.set_facecolor(D_BG)
+    for side in ax.spines.values():
+        side.set_color(D_GRID)
+    ax.yaxis.tick_right()
+    ax.tick_params(colors=D_INK, labelsize=11, length=0)
+    for i, (t, o, h, l, c, v) in enumerate(bars):
+        col = D_UP if c >= o else D_DOWN
+        ax.vlines(i, l, h, color=col, linewidth=0.9, zorder=3)
+        ax.add_patch(Rectangle((i - 0.36, min(o, c)), 0.72, max(abs(c - o), (h - l) * 0.01 or 1e-9),
+                               facecolor=col, edgecolor=col, linewidth=0.4, zorder=4))
+    levels = [y for y in (d["invalidation"], d["target"]) if y]
+    lo, hi = min(b[3] for b in bars), max(b[2] for b in bars)
+    levels = [y for y in levels if lo - (hi - lo) <= y <= hi + (hi - lo)]      # far ones: text only
+    lo, hi = min([lo] + levels), max([hi] + levels)
+    span = hi - lo
+    ax.set_ylim(lo - span * 0.10, hi + span * 0.12)
+    ax.set_xlim(-1, n + pad)
+    w = d["waves"]
+    ax.plot([p["x"] for p in w], [p["price"] for p in w], color=D_PATH, linewidth=1.8, zorder=5)
+    ax.plot([w[-1]["x"], n - 1], [w[-1]["price"], bars[-1][4]], color=D_PATH, linewidth=1.4,
+            linestyle=":", zorder=5)
+    for p in w:
+        high = p["kind"] == "H"
+        ax.annotate(p["label"], xy=(p["x"], p["price"]), xytext=(0, 13 if high else -13),
+                    textcoords="offset points", ha="center", va="center", fontsize=13, fontweight="bold",
+                    color=D_BG, zorder=7, bbox={"boxstyle": "circle,pad=0.25", "fc": D_PATH, "ec": "none"})
+    for y, name, col in ((d["invalidation"], d["names"][0], D_DOWN), (d["target"], d["names"][1], D_UP)):
+        if y and y in levels:
+            ax.axhline(y, color=col, linewidth=1.1, linestyle="--", zorder=2)
+            ax.text(n + pad - 0.5, y, f"{name} {num(y, d['digits'])} ", color=col, fontsize=11,
+                    fontweight="bold", ha="right", va="bottom", zorder=7)
+    price = bars[-1][4]
+    ax.axhline(price, color="#5d606b", linewidth=0.8, linestyle=":", zorder=1)
+    ax.annotate(num(price, d["digits"]), xy=(1, price), xycoords=("axes fraction", "data"),
+                xytext=(4, 0), textcoords="offset points", va="center", fontsize=11, fontweight="bold",
+                color="white", bbox={"boxstyle": "square,pad=0.35", "fc": D_UP if d["up"] else D_DOWN,
+                                     "ec": "none"})
+    ax.text(0.45, 0.5, d["mark"], transform=ax.transAxes, ha="center", va="center", fontsize=58,
+            fontweight="bold", color="#ffffff", alpha=0.07, zorder=0)
+    ax.yaxis.set_major_formatter(lambda y, _: num(y, d["digits"]))
+    ax.grid(color=D_GRID, linewidth=0.5, zorder=0)
+    ticks, labels, month = [], [], None
+    for i in range(n + pad):
+        t = datetime.fromtimestamp(bars[0][0] + i * d["step"], TZ)
+        if (t.year, t.month) != month and i:
+            ticks.append(i)
+            labels.append(t.strftime("%b %y"))
+        month = (t.year, t.month)
+    keep = max(1, len(ticks) // 12)
+    ax.set_xticks(ticks[::keep])
+    ax.set_xticklabels(labels[::keep])
+    fig.text(0.035, 0.95, d["title"], fontsize=19, fontweight="bold", color=D_INK)
+    fig.text(0.035, 0.915, d["subtitle"], fontsize=12, color="#9598a1")
+    fig.text(0.035, 0.018, d["footer"], fontsize=9, color="#6b6f7a")
+    fig.subplots_adjust(left=0.035, right=0.93, top=0.895, bottom=0.07)
+    fig.savefig(path, dpi=110, facecolor=D_BG)
+    plt.close(fig)
+    return path
+
