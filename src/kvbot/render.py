@@ -350,10 +350,30 @@ def render_waves(d, path):
     levels = [y for y in (d["invalidation"], d["target"]) if y]
     lo, hi = min(b[3] for b in bars), max(b[2] for b in bars)
     levels = [y for y in levels if lo - (hi - lo) <= y <= hi + (hi - lo)]      # far ones: text only
-    lo, hi = min([lo] + levels), max([hi] + levels)
+    paths = d.get("paths") or []
+    ahead = [p["price"] for _, pts, _ in paths for p in pts]
+    lo, hi = min([lo] + levels + ahead), max([hi] + levels + ahead)
     span = hi - lo
+    end = n + max(pad, max((p["bars"] for _, pts, _ in paths for p in pts), default=0) + 8)
     ax.set_ylim(lo - span * 0.10, hi + span * 0.12)
-    ax.set_xlim(-1, n + pad)
+    ax.set_xlim(-1, end)
+    if paths:
+        ax.axvspan(n - 0.5, end, color="#ffffff", alpha=0.025, zorder=0)
+    for name, pts, alt in paths:                                  # main solid, alternate dashed
+        col = "#ff9f43" if alt else "#4c8dff"
+        xs, ys = [n - 1] + [n - 1 + p["bars"] for p in pts], [bars[-1][4]] + [p["price"] for p in pts]
+        ax.plot(xs[:-1], ys[:-1], color=col, linewidth=1.7, linestyle="--" if alt else "-", zorder=6)
+        ax.plot([], [], color=col, linewidth=1.7, linestyle="--" if alt else "-", label=name)
+        ax.annotate("", xy=(xs[-1], ys[-1]), xytext=(xs[-2], ys[-2]), zorder=6, arrowprops={
+            "arrowstyle": "->", "color": col, "linewidth": 1.7, "linestyle": "--" if alt else "-"})
+        for i, p in enumerate(pts):
+            if p["label"]:
+                ax.annotate(p["label"], xy=(xs[i + 1], ys[i + 1]), ha="center", va="center", fontsize=12,
+                            xytext=(0, 14 if ys[i + 1] >= ys[i] else -14), textcoords="offset points",
+                            fontweight="bold", color=col, zorder=7,
+                            bbox={"boxstyle": "circle,pad=0.25", "fc": D_BG, "ec": col, "linewidth": 1.3})
+    if paths:
+        ax.legend(loc="upper left", fontsize=11, facecolor=D_BG, edgecolor=D_GRID, labelcolor=D_INK)
     w = d["waves"]
     ax.plot([p["x"] for p in w], [p["price"] for p in w], color=D_PATH, linewidth=1.8, zorder=5)
     ax.plot([w[-1]["x"], n - 1], [w[-1]["price"], bars[-1][4]], color=D_PATH, linewidth=1.4,
@@ -366,7 +386,7 @@ def render_waves(d, path):
     for y, name, col in ((d["invalidation"], d["names"][0], D_DOWN), (d["target"], d["names"][1], D_UP)):
         if y and y in levels:
             ax.axhline(y, color=col, linewidth=1.1, linestyle="--", zorder=2)
-            ax.text(n + pad - 0.5, y, f"{name} {num(y, d['digits'])} ", color=col, fontsize=11,
+            ax.text(end - 0.5, y, f"{name} {num(y, d['digits'])} ", color=col, fontsize=11,
                     fontweight="bold", ha="right", va="bottom", zorder=7)
     price = bars[-1][4]
     ax.axhline(price, color="#5d606b", linewidth=0.8, linestyle=":", zorder=1)
@@ -379,7 +399,7 @@ def render_waves(d, path):
     ax.yaxis.set_major_formatter(lambda y, _: num(y, d["digits"]))
     ax.grid(color=D_GRID, linewidth=0.5, zorder=0)
     ticks, labels, month = [], [], None
-    for i in range(n + pad):
+    for i in range(end):
         t = datetime.fromtimestamp(bars[0][0] + i * d["step"], TZ)
         if (t.year, t.month) != month and i:
             ticks.append(i)

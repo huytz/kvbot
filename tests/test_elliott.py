@@ -6,7 +6,7 @@ from unittest import mock
 
 from kvbot import elliott
 from kvbot.config import DEFAULTS
-from kvbot.elliott import caption, clean, pivots_for, rule_breaks, send_wave_chart
+from kvbot.elliott import caption, clean, future, pivots_for, rule_breaks, send_wave_chart
 
 CFG = dict(DEFAULTS)
 D1 = 86400
@@ -59,7 +59,11 @@ class ElliottTest(unittest.TestCase):
         self.assertEqual([round(p[2]) for p in piv[:6]], [100, 150, 125, 220, 180, 261])
         ans = {"waves": [{"pivot": i, "label": str(i)} for i in range(6)], "structure": "impulse up done",
                "current_wave": "wave A of a correction", "direction": "down", "next": "B up, then C",
-               "invalidation": 261, "target": 170, "alternate": "wave 4 of a larger impulse", "confidence": 0.55}
+               "invalidation": 261, "target": 170, "alternate": "wave 4 of a larger impulse", "confidence": 0.55,
+               "projection": [{"label": "A", "price": 185, "bars": 8}, {"label": "B", "price": 230, "bars": 20},
+                              {"label": "C", "price": 160, "bars": 40}],
+               "alt_projection": [{"label": "4", "price": 190, "bars": 10},
+                                  {"label": "5", "price": 320, "bars": 45}]}
         sent = []
         with mock.patch.object(elliott, "fetch_klines", return_value=bars) as f, \
                 mock.patch.object(elliott, "ask_claude", return_value=ans) as ask:
@@ -74,6 +78,14 @@ class ElliottTest(unittest.TestCase):
         self.assertIn("Invalid above 261 · target 170", cap)
         self.assertIn("Rule check: impulse rules hold", cap)
         self.assertLess(len(cap), 1000)
+
+    def test_only_a_drawable_path_ahead_is_kept(self):
+        step = lambda label, price, bars: {"label": label, "price": price, "bars": bars}   # noqa: E731
+        self.assertEqual([p["bars"] for p in future([step("4", 90, 5), step("5", 130, 30)], 100)], [5, 30])
+        self.assertEqual(len(future([step("4", 90, 5), step("5", 130, 5), step("A", 100, 9)], 100)), 1)
+        self.assertEqual(future([step("5", 900, 5)], 100), [])                   # 9x away: not drawn
+        self.assertEqual(future([step("5", 130, 400)], 100), [])                 # too far ahead
+        self.assertEqual(future(None, 100), [])
 
     def test_a_failure_becomes_one_line(self):
         sent = []

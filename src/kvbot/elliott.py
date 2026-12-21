@@ -14,6 +14,7 @@ FRAMES = {"1d": (300, "%Y-%m-%d"), "1w": (260, "%Y-%m-%d")}    # candles asked, 
 SWING_PCTS = (6, 9, 13, 18, 25, 35, 50)                         # zigzag sizes tried, small first
 MAX_PIVOTS, MIN_PIVOTS = 22, 5
 LABELS = ["0", "1", "2", "3", "4", "5", "A", "B", "C", "W", "X", "Y"]
+AHEAD, MAX_STEPS = 90, 6                                       # candles and turns drawn ahead
 
 SYSTEM = (
     "You are an Elliott Wave analyst. You get closed candles of one crypto symbol (UTC, oldest "
@@ -32,13 +33,22 @@ SYSTEM = (
     "- invalidation: the price that proves this count wrong (null if none). target: a "
     "reasonable objective of the current wave from Fibonacci relations (null if unclear).\n"
     "- next: what to expect after the current wave. alternate: the best other count.\n"
+    "- projection: the path you expect from the last close under this count, as 2 to 6 future "
+    "turning points in order. Each has label (the wave that ends there, like 4, 5, A, B, C), "
+    "price (from Fibonacci relations of the labelled waves) and bars (candles after the last "
+    "candle, rising, in proportion to the earlier waves, at most {ahead}). alt_projection: the "
+    "same for the alternate count; it must differ visibly from the main path.\n"
     "- confidence 0..1, honest: wave counts are subjective. Texts in {lang}, under 140 "
     "characters each.")
+
+STEPS = {"type": "array", "maxItems": MAX_STEPS, "items": {
+    "type": "object", "additionalProperties": False, "required": ["label", "price", "bars"],
+    "properties": {"label": {"type": "string"}, "price": {"type": "number"}, "bars": {"type": "integer"}}}}
 
 SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["waves", "structure", "current_wave", "direction", "next", "invalidation",
-                 "target", "alternate", "confidence"],
+                 "target", "alternate", "confidence", "projection", "alt_projection"],
     "properties": {
         "waves": {"type": "array", "minItems": 2, "maxItems": 12, "items": {
             "type": "object", "additionalProperties": False, "required": ["pivot", "label"],
@@ -47,7 +57,7 @@ SCHEMA = {
         "direction": {"type": "string", "enum": ["up", "down", "sideways"]},
         "next": {"type": "string"}, "invalidation": {"type": ["number", "null"]},
         "target": {"type": ["number", "null"]}, "alternate": {"type": "string"},
-        "confidence": {"type": "number"},
+        "confidence": {"type": "number"}, "projection": STEPS, "alt_projection": STEPS,
     },
 }
 
@@ -72,6 +82,20 @@ def prompt(sym, tf, bars, piv):
             f"{tf} candles (date,open,high,low,close):\n{rows}\n")
 
 
+def future(steps, last):
+    """Projected turns that are drawable: rising candle counts, prices within 5x of the last one."""
+    out, bars = [], 0
+    for p in (steps if isinstance(steps, list) else [])[:MAX_STEPS]:
+        price, b = p.get("price"), p.get("bars")
+        if not (isinstance(price, (int, float)) and isinstance(b, int)) or isinstance(price, bool):
+            break
+        if not (last / 5 < price < last * 5 and bars < b <= AHEAD):
+            break
+        out.append({"label": str(p.get("label", "")).strip()[:4], "price": float(price), "bars": b})
+        bars = b
+    return out
+
+
 def clean(ans, piv):
     """Keep labels that point at real pivots in rising order; texts trimmed."""
     waves, last = [], -1
@@ -91,6 +115,8 @@ def clean(ans, piv):
     c = ans.get("confidence")
     out["confidence"] = min(1.0, max(0.0, float(c))) if isinstance(c, (int, float)) else 0.0
     out["waves"] = waves
+    out["projection"] = future(ans.get("projection"), piv[-1][2])
+    out["alt_projection"] = future(ans.get("alt_projection"), piv[-1][2])
     return out
 
 
@@ -155,7 +181,8 @@ def wave_chart(cfg, sym, tf, path, now=None):
         raise ValueError(say(f"only {len(piv)} swings on {tf}: too little history to count",
                              f"chỉ có {len(piv)} nhịp trên khung {tf}: quá ít dữ liệu để đếm"))
     view = clean(ask_claude(cfg, prompt(sym, tf, bars, piv),
-                            SYSTEM.replace("{lang}", say("English", "Vietnamese")), SCHEMA), piv)
+                            SYSTEM.replace("{lang}", say("English", "Vietnamese")).replace("{ahead}", str(AHEAD)),
+                            SCHEMA), piv)
     first = next(i for i, b in enumerate(bars) if b[0] >= view["waves"][0]["ts"])
     shown = bars[max(0, min(first - 12, len(bars) - 150)):]       # the count with its background
     at = {b[0]: i for i, b in enumerate(shown)}
@@ -163,14 +190,16 @@ def wave_chart(cfg, sym, tf, path, now=None):
         "bars": shown, "step": STEP[tf], "digits": places(bars[-1][4]),
         "waves": [dict(w, x=at[w["ts"]]) for w in view["waves"] if w["ts"] in at],
         "invalidation": view["invalidation"], "target": view["target"], "up": view["direction"] != "down",
+        "paths": [p for p in ((say("Main path", "Kịch bản chính"), view["projection"], False),
+                              (say("Alternate", "Kịch bản phụ"), view["alt_projection"], True)) if p[1]],
         "title": f"{sym} · {tf} · {say('Elliott wave count', 'Đếm sóng Elliott')}",
         "mark": f"{sym}, {tf.upper()}", "names": (say("Invalidation", "Phủ định"), say("Target", "Mục tiêu")),
         "subtitle": f"{say('Now', 'Hiện tại')}: {view['current_wave']} · "
                     f"{say('confidence', 'độ tin cậy')} {view['confidence']:.0%}",
         "footer": say(f"Pivots: zigzag {pct}% · labels by Claude ({cfg['claude_model']}) · "
-                      "a wave count is an opinion, not a signal",
+                      "the path ahead is a sketch, not a signal",
                       f"Đỉnh đáy: zigzag {pct}% · nhãn sóng do Claude ({cfg['claude_model']}) gắn · "
-                      "đếm sóng là nhận định, không phải tín hiệu"),
+                      "đường dự phóng chỉ là phác hoạ, không phải tín hiệu"),
     }, path)
     return caption(sym, tf, view)
 
