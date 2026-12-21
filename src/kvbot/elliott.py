@@ -38,6 +38,7 @@ SYSTEM = (
     "price (from Fibonacci relations of the labelled waves) and bars (candles after the last "
     "candle, rising, in proportion to the earlier waves, at most {ahead}). alt_projection: the "
     "same for the alternate count; it must differ visibly from the main path.\n"
+    "- In the texts name waves by their label and price, never by pivot number (#12).\n"
     "- confidence 0..1, honest: wave counts are subjective. Texts in {lang}, under 140 "
     "characters each.")
 
@@ -156,20 +157,21 @@ def caption(sym, tf, view):
     num = lambda x: f"{x:,.{d}f}"                                 # noqa: E731
     edge = {"up": say("below", "nếu xuống dưới"), "down": say("above", "nếu lên trên")}.get(
         view["direction"], say("at", "tại"))
-    levels = [f"{say('Invalid', 'Sai')} {edge} {num(view['invalidation'])}"] if view["invalidation"] else []
-    levels += [f"{say('target', 'mục tiêu')} {num(view['target'])}"] if view["target"] else []
+    arrow = {"up": "📈", "down": "📉"}.get(view["direction"], "↔️")
     bad = [BREAKS_VI[b] if say("", "vi") else b for b in rule_breaks(view["waves"])]
-    return "\n".join(filter(None, [
-        f"{say('Elliott count', 'Đếm sóng Elliott')} · {sym[:-4]} {tf} · "
+    return "\n\n".join(filter(None, [
+        f"🌊 {say('Elliott count', 'Đếm sóng Elliott')} · {sym[:-4]} {tf} · "
         f"{say('confidence', 'độ tin cậy')} {view['confidence']:.0%}",
-        f"{say('Now', 'Hiện tại')}: {view['current_wave']} ({word(view['direction'])})",
-        view["structure"] and f"{say('Structure', 'Cấu trúc')}: {view['structure']}",
-        view["next"] and f"{say('Next', 'Tiếp theo')}: {view['next']}",
-        " · ".join(levels),
-        view["alternate"] and f"{say('Alternate', 'Kịch bản khác')}: {view['alternate']}",
-        say("Rule check: ", "Kiểm luật: ") + (say("BROKEN, ", "VI PHẠM, ") + "; ".join(bad) if bad else
-                                              say("impulse rules hold", "đúng luật sóng đẩy")),
-        say("(a wave count is an opinion, not a signal)", "(đếm sóng là nhận định, không phải tín hiệu)")]))
+        f"📍 {say('Now', 'Hiện tại')}: {view['current_wave']} ({word(view['direction'])} {arrow})",
+        view["structure"] and f"🧱 {say('Structure', 'Cấu trúc')}: {view['structure']}",
+        view["next"] and f"➡️ {say('Next', 'Tiếp theo')}: {view['next']}",
+        "\n".join(filter(None, [
+            view["invalidation"] and f"❌ {say('Invalid', 'Sai')} {edge} {num(view['invalidation'])}",
+            view["target"] and f"🎯 {say('Target', 'Mục tiêu')} {num(view['target'])}"])),
+        view["alternate"] and f"🔀 {say('Alternate', 'Kịch bản khác')}: {view['alternate']}",
+        (f"⚠️ {say('Rule check: BROKEN, ', 'Kiểm luật: VI PHẠM, ')}" + "; ".join(bad) if bad else
+         f"✅ {say('Rule check: impulse rules hold', 'Kiểm luật: đúng luật sóng đẩy')}") + "\n"
+        + say("ℹ️ A wave count is an opinion, not a signal", "ℹ️ Đếm sóng là nhận định, không phải tín hiệu")]))
 
 
 def wave_chart(cfg, sym, tf, path, now=None):

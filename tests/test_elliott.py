@@ -74,9 +74,9 @@ class ElliottTest(unittest.TestCase):
         self.assertIn("#0 ", ask.call_args[0][1])
         size, cap = sent[0]
         self.assertGreater(size, 20_000)                          # a real image was drawn
-        self.assertTrue(cap.startswith("Elliott count · STRK 1d · confidence 55%\nNow: wave A of a correction (down)"))
-        self.assertIn("Invalid above 261 · target 170", cap)
-        self.assertIn("Rule check: impulse rules hold", cap)
+        self.assertTrue(cap.startswith("🌊 Elliott count · STRK 1d · confidence 55%\n\n📍 Now: wave A of a correction (down 📉)"))
+        self.assertIn("❌ Invalid above 261\n🎯 Target 170\n\n🔀", cap)
+        self.assertIn("✅ Rule check: impulse rules hold\nℹ️", cap)
         self.assertLess(len(cap), 1000)
 
     def test_only_a_drawable_path_ahead_is_kept(self):
@@ -99,7 +99,7 @@ class ElliottTest(unittest.TestCase):
                           enumerate(self.waves([100, 150, 90, 220]))],
                 "structure": "", "current_wave": "wave 4", "direction": "up", "next": "", "alternate": "",
                 "invalidation": None, "target": None, "confidence": 0.4}
-        self.assertIn("Rule check: BROKEN, wave 2 passes the start of wave 1", caption("BTCUSDT", "1w", view))
+        self.assertIn("⚠️ Rule check: BROKEN, wave 2 passes the start of wave 1", caption("BTCUSDT", "1w", view))
 
 
 if __name__ == "__main__":
