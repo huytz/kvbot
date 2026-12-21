@@ -160,3 +160,16 @@ class OnceTest(unittest.TestCase):
         self.assertEqual([c[0] for c in calls], [149, 147, 148, 149])
         self.assertTrue(calls[1][1].startswith("[catch-up"))
         self.assertEqual(calls[3][1], "")
+
+
+class WatchStopsTest(unittest.TestCase):
+    def test_stops_are_checked_each_minute_until_the_next_pass(self):
+        from kvbot import app
+        clock = [900_000.0]
+        with mock.patch.object(app.time, "time", lambda: clock[0]), \
+                mock.patch.object(app, "poll_commands",
+                                  side_effect=lambda c, d, until, a: clock.__setitem__(0, until)), \
+                mock.patch.object(app, "pb_stops", side_effect=[None, RuntimeError("x"), None]) as stops:
+            app.watch_stops({"pullback": True}, None, 900_000 + 200)
+        self.assertEqual([c[0][2] for c in stops.call_args_list], [900_065, 900_125, 900_185])
+        self.assertEqual(clock[0], 900_200)

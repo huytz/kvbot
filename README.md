@@ -70,7 +70,7 @@ set `healthcheck_url` to learn that the bot died, and use `/status` to see what 
 Delivery: every 4h pullback message is written to the outbox in the same database commit as the
 position and removed once Telegram accepted it, so a crash or an outage cannot lose a signal; a
 message that goes out later is marked `resent, delayed`. An entry found while catching up on
-missed candles is marked `LATE by Nh`. Between 4h closes the stop is checked on 15m candles.
+missed candles is marked `LATE by Nh`. Between 4h closes the stop is checked every minute on 1m candles.
 
 All keys and defaults: `DEFAULTS` in `src/kvbot/config.py`. The file is re-read every 15 minutes.
 

@@ -181,4 +181,19 @@ def loop(cfg, db):
         now = time.time()
         nxt = (int(now) // M15 + 1) * M15 + 20          # 20 s after each 15m close
         nxt = next_news_wake(run_cfg(cfg, db, now), now, nxt)   # or just after level-3 news
-        poll_commands(cfg, db, max(now + 1, nxt), lambda word: status_text(cfg, db, word))
+        watch_stops(cfg, db, max(now + 1, nxt))
+
+
+def watch_stops(cfg, db, until):
+    """Wait for the next pass; each minute check open pullback stops on 1m candles."""
+    while True:
+        now = time.time()
+        if now >= until:
+            return
+        wake = min(until, (int(now) // 60 + 1) * 60 + 5)   # 5 s after each 1m close
+        poll_commands(cfg, db, wake, lambda word: status_text(cfg, db, word))
+        if wake < until and cfg["pullback"]:
+            try:
+                pb_stops(cfg, db, int(time.time()), push)
+            except Exception:                            # noqa: BLE001
+                log.exception("stop check failed")

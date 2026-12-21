@@ -7,7 +7,6 @@ import json
 from kvbot.core import H4, iso
 from kvbot.explain import signal_context, verdict
 from kvbot.journal import meta_get, meta_set, open_db
-from kvbot.core import M15
 from kvbot.strategies.pullback import WARMUP, backtest, pb_cost, pb_stops, pb_symbol, pullback_pass
 from kvbot.telegram import flush_outbox
 from tests.helpers import CFG, walk
@@ -124,13 +123,13 @@ class DeliveryTest(unittest.TestCase):
         meta_set(db, "pb_last_X", bars[k - 1][0])
         self.assertNotIn("LATE", pb_symbol(CFG, db, "X", bars[:k + 1])[0])
 
-    def test_stop_is_seen_on_15m_candles(self):
+    def test_stop_is_seen_on_1m_candles(self):
         db, sent = open_db(":memory:"), []
         t0 = 1_800_000_000 - 1_800_000_000 % H4
         db.execute("INSERT INTO pullback(symbol, side, entry_ts, entry, sl0, sl, best, last_ts, sl_sent, "
                    "status) VALUES('BTCUSDT','short',?,100,102,101,99,?,101,'open')", (t0 - H4, t0))
-        m15 = [(t0 + H4 - 30 * M15 + i * M15, 99, 100, 98, 99, 1.0) for i in range(34)]
-        now = m15[-1][0] + M15
+        m15 = [(t0 + H4 - 30 * 60 + i * 60, 99, 100, 98, 99, 1.0) for i in range(34)]
+        now = m15[-1][0] + 60
         with mock.patch("kvbot.strategies.pullback.fetch_klines", return_value=m15) as f:
             pb_stops(CFG, db, now, lambda c, t: sent.append(t))
             self.assertEqual(sent, [])                            # no candle reached 101

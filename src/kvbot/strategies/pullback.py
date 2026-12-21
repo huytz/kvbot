@@ -5,7 +5,7 @@ Short: close below EMA200 and RSI(14) crosses back down through 60.
 Entry at the signal candle close. Stop beyond the last 6 candles' extreme
 plus 0.5 x ATR, then trailed 3 x ATR from the best close. One position per symbol."""
 
-from ..core import D1, H4, M15, fmt, iso, local_time, log
+from ..core import D1, H4, fmt, iso, local_time, log
 from ..market import agg, fetch_klines, read_csv
 from ..journal import meta_get, meta_set, metrics_line
 from ..telegram import TRADE
@@ -212,14 +212,14 @@ def pb_symbol(cfg, db, sym, bars, catchup=6, explain=None, drawn=None, queued=No
 
 
 def pb_stops(cfg, db, now, send):
-    """Between 4h closes: close a position as soon as a 15m candle trades through its stop."""
+    """Between 4h closes: close a position as soon as a 1m candle trades through its stop."""
     for row in db.execute("SELECT * FROM pullback WHERE status='open'").fetchall():
         pos = dict(row)
         start = pos["last_ts"] + H4                              # the 4h candle still forming
         if not start <= now < start + H4:                        # 4h pass is behind: leave it to that
             continue
         try:
-            bars = fetch_klines(pos["symbol"], "15m", 40, now, cfg["pullback_market"])
+            bars = fetch_klines(pos["symbol"], "1m", 250, now, cfg["pullback_market"])
         except Exception as e:                                   # noqa: BLE001
             log.error("stop check %s failed: %s", pos["symbol"], e)
             continue
@@ -230,9 +230,9 @@ def pb_stops(cfg, db, now, send):
         r = result_r(pos, pos["sl"], pb_cost(cfg))
         d = 2 if pos["sl"] < 100 else 0
         text = pb_line(pos, f"Closed at {fmt(pos['sl'], d)} · {r:+.2f}R · held "
-                            f"{(hit[0][0] + M15 - pos['entry_ts'] - H4) / D1:.1f} days") + FOOTER
+                            f"{(hit[0][0] + 60 - pos['entry_ts'] - H4) / D1:.1f} days") + FOOTER
         db.execute("UPDATE pullback SET status='closed', exit=?, exit_ts=?, result_r=? WHERE id=?",
-                   (pos["sl"], hit[0][0] + M15, round(r, 3), pos["id"]))
+                   (pos["sl"], hit[0][0] + 60, round(r, 3), pos["id"]))
         cur = db.execute("INSERT INTO outbox(text) VALUES(?)", (text,))
         db.commit()
         if send(cfg, text) is not False:

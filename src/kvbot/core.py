@@ -8,7 +8,7 @@ TZ = timezone(timedelta(hours=7))
 M15 = 900
 H4 = 14400
 D1 = 86400
-STEP = {"15m": M15, "1h": 3600, "4h": H4, "1d": D1}
+STEP = {"1m": 60, "15m": M15, "1h": 3600, "4h": H4, "1d": D1}
 OPEN = ("pending", "active")
 log = logging.getLogger("kvbot")
 
