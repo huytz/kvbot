@@ -6,7 +6,8 @@ from unittest import mock
 
 from kvbot import elliott
 from kvbot.config import DEFAULTS
-from kvbot.elliott import caption, clean, future, pivots_for, rule_breaks, send_wave_chart
+from kvbot.elliott import (caption, clean, find_patterns, future, pattern_line, pivots_for, rule_breaks,
+                           send_wave_chart)
 
 CFG = dict(DEFAULTS)
 D1 = 86400
@@ -50,6 +51,9 @@ class ElliottTest(unittest.TestCase):
         view = clean(ans, piv)
         self.assertEqual([(w["pivot"], w["label"]) for w in view["waves"]], [(1, "0"), (3, "1")])
         self.assertEqual((view["invalidation"], view["target"], view["confidence"]), (None, 20.0, 1.0))
+        self.assertIsNone(view["spot"])
+        self.assertEqual(clean(dict(ans, spot_low=14, spot_high=12), piv)["spot"], (12.0, 14.0))
+        self.assertIsNone(clean(dict(ans, spot_low=14, spot_high=900), piv)["spot"])
         with self.assertRaises(ValueError):
             clean({"waves": [{"pivot": 1, "label": "0"}]}, piv)
 
@@ -62,6 +66,7 @@ class ElliottTest(unittest.TestCase):
                "invalidation": 261, "target": 170, "alternate": "wave 4 of a larger impulse", "confidence": 0.55,
                "projection": [{"label": "A", "price": 185, "bars": 8}, {"label": "B", "price": 230, "bars": 20},
                               {"label": "C", "price": 160, "bars": 40}],
+               "spot_low": 160, "spot_high": 175, "spot_note": "scale in thirds as C ends",
                "alt_projection": [{"label": "4", "price": 190, "bars": 10},
                                   {"label": "5", "price": 320, "bars": 45}]}
         sent = []
@@ -75,8 +80,9 @@ class ElliottTest(unittest.TestCase):
         size, cap = sent[0]
         self.assertGreater(size, 20_000)                          # a real image was drawn
         self.assertTrue(cap.startswith("🌊 Elliott count · STRK 1d · confidence 55%\n\n📍 Now: wave A of a correction (down 📉)"))
-        self.assertIn("❌ Invalid above 261\n🎯 Target 170\n\n🔀", cap)
+        self.assertIn("❌ Invalid above 261\n🎯 Target 170\n\n💰", cap)
         self.assertIn("✅ Rule check: impulse rules hold\nℹ️", cap)
+        self.assertIn("💰 Spot (long-term hold): buy zone 160 – 175\nscale in thirds as C ends", cap)
         self.assertLess(len(cap), 1000)
 
     def test_only_a_drawable_path_ahead_is_kept(self):
@@ -86,6 +92,19 @@ class ElliottTest(unittest.TestCase):
         self.assertEqual(future([step("5", 900, 5)], 100), [])                   # 9x away: not drawn
         self.assertEqual(future([step("5", 130, 400)], 100), [])                 # too far ahead
         self.assertEqual(future(None, 100), [])
+
+    def test_double_bottom_and_cup_are_found_only_when_the_rules_hold(self):
+        kinds = lambda path: [p["kind"] for p in find_patterns(bars_from(path))]   # noqa: E731
+        self.assertEqual(kinds([300, 100, 200, 103, 150]), ["double_bottom"])
+        self.assertEqual(kinds([300, 100, 200, 140, 170]), [])                    # second low too high
+        self.assertEqual(kinds([300, 100, 200, 103, 90]), [])                     # floor lost
+        self.assertEqual(kinds([100, 200, 130, 195, 175, 185]), ["cup_and_handle"])
+        self.assertEqual(kinds([100, 200, 130, 195, 150, 160]), [])               # handle too deep
+        self.assertEqual(kinds(IMPULSE), [])
+        pat = find_patterns(bars_from([300, 100, 200, 103, 150]))[0]
+        self.assertEqual((round(pat["level"]), round(pat["target"]), pat["done"]), (200, 301, False))
+        line = pattern_line(pat, lambda x: f"{x:,.0f}")
+        self.assertTrue(line.startswith("🔂 Double bottom (forming): lows 100 / 103 · neckline 200 · target 30"))
 
     def test_a_failure_becomes_one_line(self):
         sent = []

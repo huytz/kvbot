@@ -38,6 +38,10 @@ SYSTEM = (
     "price (from Fibonacci relations of the labelled waves) and bars (candles after the last "
     "candle, rising, in proportion to the earlier waves, at most {ahead}). alt_projection: the "
     "same for the alternate count; it must differ visibly from the main path.\n"
+    "- spot_low, spot_high: think as a long-term spot holder (no leverage, holding months to "
+    "years): the best price zone to accumulate under this count, from where the correction "
+    "should end, Fibonacci retracements and earlier demand. Both null when spot should not be "
+    "bought at any nearby price. spot_note: why this zone and how to scale in.\n"
     "- In the texts name waves by their label and price, never by pivot number (#12).\n"
     "- confidence 0..1, honest: wave counts are subjective. Texts in {lang}, under 140 "
     "characters each.")
@@ -49,7 +53,8 @@ STEPS = {"type": "array", "maxItems": MAX_STEPS, "items": {
 SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["waves", "structure", "current_wave", "direction", "next", "invalidation",
-                 "target", "alternate", "confidence", "projection", "alt_projection"],
+                 "target", "alternate", "confidence", "projection", "alt_projection",
+                 "spot_low", "spot_high", "spot_note"],
     "properties": {
         "waves": {"type": "array", "minItems": 2, "maxItems": 12, "items": {
             "type": "object", "additionalProperties": False, "required": ["pivot", "label"],
@@ -59,6 +64,8 @@ SCHEMA = {
         "next": {"type": "string"}, "invalidation": {"type": ["number", "null"]},
         "target": {"type": ["number", "null"]}, "alternate": {"type": "string"},
         "confidence": {"type": "number"}, "projection": STEPS, "alt_projection": STEPS,
+        "spot_low": {"type": ["number", "null"]}, "spot_high": {"type": ["number", "null"]},
+        "spot_note": {"type": "string"},
     },
 }
 
@@ -108,7 +115,8 @@ def clean(ans, piv):
             last = i
     if len(waves) < 2:
         raise ValueError("no usable wave labels")
-    out = {k: str(ans.get(k, "")).strip()[:160] for k in ("structure", "current_wave", "next", "alternate")}
+    out = {k: str(ans.get(k, "")).strip()[:160] for k in ("structure", "current_wave", "next", "alternate",
+                                                           "spot_note")}
     out["direction"] = ans.get("direction") if ans.get("direction") in ("up", "down", "sideways") else "sideways"
     for k in ("invalidation", "target"):
         v = ans.get(k)
@@ -116,6 +124,9 @@ def clean(ans, piv):
     c = ans.get("confidence")
     out["confidence"] = min(1.0, max(0.0, float(c))) if isinstance(c, (int, float)) else 0.0
     out["waves"] = waves
+    last, zone = piv[-1][2], [ans.get("spot_low"), ans.get("spot_high")]
+    ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) and last / 5 < v < last * 5 for v in zone)
+    out["spot"] = (float(min(zone)), float(max(zone))) if ok else None
     out["projection"] = future(ans.get("projection"), piv[-1][2])
     out["alt_projection"] = future(ans.get("alt_projection"), piv[-1][2])
     return out
@@ -152,6 +163,74 @@ BREAKS_VI = {"wave 2 passes the start of wave 1": "sóng 2 vượt qua gốc só
              "wave 3 is the shortest": "sóng 3 ngắn nhất"}
 
 
+def find_patterns(bars):
+    """Live double bottom and cup and handle by fixed rules, largest swings first; x = candle index."""
+    n, at, found = len(bars), {b[0]: i for i, b in enumerate(bars)}, {}
+    high = lambda a, b: max((x[2] for x in bars[a:b]), default=0)            # noqa: E731
+    low = lambda a, b: min((x[3] for x in bars[a:b]), default=float("inf"))  # noqa: E731
+    for pct in reversed(SWING_PCTS):
+        piv = [(at[t], k, p) for t, k, p in zigzag(bars, pct)]
+        lows = [q for q in piv if q[1] == "L"]
+        for a, b in ((a, b) for k, b in reversed(list(enumerate(lows))) for a in reversed(lows[:k])):
+            if "double_bottom" in found or b[0] < n - n // 3 or b[0] - a[0] < 10:
+                continue
+            top = max(range(a[0] + 1, b[0]), key=lambda x: bars[x][2])
+            m, floor = (top, "H", bars[top][2]), min(a[2], b[2])
+            tall = m[2] - floor
+            if (tall >= floor * 0.2 and abs(a[2] - b[2]) <= min(tall * 0.2, floor * 0.04)
+                    and low(a[0] + 1, b[0]) >= floor                        # no lower low between
+                    and high(max(0, 2 * a[0] - b[0]), a[0]) > m[2]          # a fall came before
+                    and low(b[0] + 1, n) >= floor * 0.97 and high(b[0] + 1, n) < m[2] + tall):
+                found["double_bottom"] = {
+                    "kind": "double_bottom", "level": m[2], "target": m[2] + tall, "prices": (a[2], b[2]),
+                    "done": any(x[4] > m[2] for x in bars[b[0] + 1:]), "x0": a[0],
+                    "lines": [("solid", [a[:1] + a[2:], m[:1] + m[2:], b[:1] + b[2:]]),
+                              ("dash", [(a[0], m[2]), (n - 1, m[2])])],
+                    "labels": [(a[0], a[2], "1", False), (b[0], b[2], "2", False),
+                               ((m[0] + n - 1) // 2, m[2], "neck", True)]}
+        for j in range(len(piv) - 4, -1, -1):
+            lr, cb, rr, hl = piv[j:j + 4]
+            rim, deep, wide = min(lr[2], rr[2]), min(lr[2], rr[2]) - cb[2], rr[0] - lr[0]
+            if ("cup_and_handle" not in found and [q[1] for q in (lr, cb, rr, hl)] == ["H", "L", "H", "L"]
+                    and hl[0] >= n - n // 3 and wide >= 20 and 2 <= hl[0] - rr[0] <= wide // 2
+                    and abs(lr[2] - rr[2]) <= deep * 0.25 and rr[2] - hl[2] <= deep * 0.5
+                    and low(max(0, lr[0] - wide), lr[0]) < lr[2] - deep * 0.5   # a rise came before
+                    and low(hl[0] + 1, n) >= hl[2] and high(hl[0] + 1, n) < rr[2] + deep):
+                side = lambda x: lr if x < cb[0] else rr               # noqa: E731
+                cup = [(x, cb[2] + (side(x)[2] - cb[2]) * ((x - cb[0]) / (side(x)[0] - cb[0])) ** 2)
+                       for x in range(lr[0], rr[0] + 1)]
+                found["cup_and_handle"] = {
+                    "kind": "cup_and_handle", "level": rr[2], "target": rr[2] + deep, "prices": (rim, cb[2]),
+                    "done": any(x[4] > rr[2] for x in bars[hl[0] + 1:]), "x0": lr[0],
+                    "lines": [("solid", cup + [(hl[0], hl[2])]), ("dash", [(lr[0], rr[2]), (n - 1, rr[2])])],
+                    "labels": [(cb[0], cb[2], "cup", False), (hl[0], hl[2], "handle", False),
+                               ((lr[0] + rr[0]) // 2, rr[2], "rim", True)]}
+    return list(found.values())
+
+
+def pattern_line(pat, num):
+    """One caption line for a pattern that passed the rules."""
+    state = say("broken out", "đã phá vỡ") if pat["done"] else say("forming", "đang hình thành")
+    a, b = pat["prices"]
+    if pat["kind"] == "double_bottom":
+        head = (f"🔂 {say('Double bottom', 'Hai đáy')} ({state}): {say('lows', 'đáy')} {num(a)} / {num(b)} · "
+                f"{say('neckline', 'đường viền cổ')} {num(pat['level'])}")
+    else:
+        head = (f"☕ {say('Cup and handle', 'Cốc tay cầm')} ({state}): {say('rim', 'vành')} {num(a)} · "
+                f"{say('cup low', 'đáy cốc')} {num(b)} · {say('breakout above', 'phá vỡ trên')} {num(pat['level'])}")
+    return f"{head} · {say('target', 'mục tiêu')} {num(pat['target'])}"
+
+
+def spot_line(view, num):
+    """The long-term spot buy zone, or that there is none."""
+    head = say("💰 Spot (long-term hold)", "💰 Spot (giữ dài hạn)")
+    if not view.get("spot"):
+        return view.get("spot_note") and f"{head}: {say('no buy zone now', 'chưa có vùng mua')}. {view['spot_note']}"
+    lo, hi = view["spot"]
+    zone = num(lo) if lo == hi else f"{num(lo)} – {num(hi)}"
+    return "\n".join(filter(None, [f"{head}: {say('buy zone', 'vùng mua')} {zone}", view.get("spot_note")]))
+
+
 def caption(sym, tf, view):
     d = places(view["waves"][-1]["price"])
     num = lambda x: f"{x:,.{d}f}"                                 # noqa: E731
@@ -168,6 +247,8 @@ def caption(sym, tf, view):
         "\n".join(filter(None, [
             view["invalidation"] and f"❌ {say('Invalid', 'Sai')} {edge} {num(view['invalidation'])}",
             view["target"] and f"🎯 {say('Target', 'Mục tiêu')} {num(view['target'])}"])),
+        spot_line(view, num),
+        "\n".join(pattern_line(p, num) for p in view.get("patterns") or []),
         view["alternate"] and f"🔀 {say('Alternate', 'Kịch bản khác')}: {view['alternate']}",
         (f"⚠️ {say('Rule check: BROKEN, ', 'Kiểm luật: VI PHẠM, ')}" + "; ".join(bad) if bad else
          f"✅ {say('Rule check: impulse rules hold', 'Kiểm luật: đúng luật sóng đẩy')}") + "\n"
@@ -186,12 +267,20 @@ def wave_chart(cfg, sym, tf, path, now=None):
                             SYSTEM.replace("{lang}", say("English", "Vietnamese")).replace("{ahead}", str(AHEAD)),
                             SCHEMA), piv)
     first = next(i for i, b in enumerate(bars) if b[0] >= view["waves"][0]["ts"])
-    shown = bars[max(0, min(first - 12, len(bars) - 150)):]       # the count with its background
+    view["patterns"] = find_patterns(bars)
+    cut = max(0, min([first - 12, len(bars) - 150] + [p["x0"] - 8 for p in view["patterns"]]))
+    shown = bars[cut:]                                            # the count with its background
+    names = {"cup": say("Cup", "Cốc"), "handle": say("Handle", "Tay cầm"), "1": say("Bottom 1", "Đáy 1"),
+             "2": say("Bottom 2", "Đáy 2"), "neck": say("Neckline", "Viền cổ"), "rim": say("Rim", "Vành cốc")}
     at = {b[0]: i for i, b in enumerate(shown)}
     render_waves({
         "bars": shown, "step": STEP[tf], "digits": places(bars[-1][4]),
         "waves": [dict(w, x=at[w["ts"]]) for w in view["waves"] if w["ts"] in at],
         "invalidation": view["invalidation"], "target": view["target"], "up": view["direction"] != "down",
+        "patterns": [{"lines": [(st, [(x - cut, y) for x, y in pts]) for st, pts in p["lines"]],
+                      "labels": [(x - cut, y, names[t], up) for x, y, t, up in p["labels"]]}
+                     for p in view["patterns"]],
+        "zone": view["spot"] and (*view["spot"], say("Spot buy zone", "Vùng mua spot")),
         "paths": [p for p in ((say("Main path", "Kịch bản chính"), view["projection"], False),
                               (say("Alternate", "Kịch bản phụ"), view["alt_projection"], True)) if p[1]],
         "title": f"{sym} · {tf} · {say('Elliott wave count', 'Đếm sóng Elliott')}",

@@ -62,7 +62,7 @@ A new strategy goes in `src/kvbot/strategies/` and is called from `app.once`.
 
 | `pullback_market` | candles of the 4h strategy: `perp` (Binance USDT futures, default) or `spot` |
 | `language` | `en` (default) or `vi`: language of signal texts, command answers, chart labels and the Claude analysis; the `[TRADE] LONG/SHORT …` headline stays as it is |
-| `commands` | answer `/status`, `/help`, `/list`, `/add STRK`, `/remove STRK` and `/check STRK` (an Elliott wave count chart of any symbol on 1d, or 1w with `/check STRK 1w`; with the expected path ahead and an alternate; the count comes from the Claude CLI) sent from the configured chat (default on); add/remove rewrite `pullback_symbols` in `config.json` |
+| `commands` | answer `/status`, `/help`, `/list`, `/add STRK`, `/remove STRK` and `/check STRK` (an Elliott wave count chart of any symbol on 1d, or 1w with `/check STRK 1w`; with the expected path ahead, an alternate, a long-term spot buy zone, and a double bottom or cup and handle when the candles pass fixed rules; the count comes from the Claude CLI) sent from the configured chat (default on); add/remove rewrite `pullback_symbols` in `config.json` |
 | `healthcheck_url` | https address pinged after every good pass, e.g. a healthchecks.io check: it alerts when the bot stops pinging. Empty = off |
 
 With `signal_only` on, the daily "running" line and the bot's own errors go to the log only, so

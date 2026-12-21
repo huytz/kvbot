@@ -350,13 +350,27 @@ def render_waves(d, path):
     levels = [y for y in (d["invalidation"], d["target"]) if y]
     lo, hi = min(b[3] for b in bars), max(b[2] for b in bars)
     levels = [y for y in levels if lo - (hi - lo) <= y <= hi + (hi - lo)]      # far ones: text only
-    paths = d.get("paths") or []
+    paths, zone = d.get("paths") or [], d.get("zone")
+    if zone and not (lo - (hi - lo) <= zone[0] and zone[1] <= hi + (hi - lo)):
+        zone = None                                               # far away: caption only
+    levels += list(zone[:2]) if zone else []
     ahead = [p["price"] for _, pts, _ in paths for p in pts]
     lo, hi = min([lo] + levels + ahead), max([hi] + levels + ahead)
     span = hi - lo
     end = n + max(pad, max((p["bars"] for _, pts, _ in paths for p in pts), default=0) + 8)
     ax.set_ylim(lo - span * 0.10, hi + span * 0.12)
     ax.set_xlim(-1, end)
+    for pat in d.get("patterns") or []:                           # chart patterns in purple
+        for style, pts in pat["lines"]:
+            ax.plot([x for x, _ in pts], [y for _, y in pts], color="#e040fb", zorder=5,
+                    linewidth=2.4 if style == "solid" else 1.2, linestyle="-" if style == "solid" else "--")
+        for x, y, text, above in pat["labels"]:
+            ax.annotate(text, xy=(x, y), xytext=(0, 9 if above else -26), textcoords="offset points",
+                        ha="center", va="center", fontsize=11, fontweight="bold", color="#e040fb", zorder=7)
+    if zone:
+        ax.axhspan(zone[0], zone[1], color=D_UP, alpha=0.16, zorder=1)
+        ax.text(0.5, zone[1], f"{zone[2]} {num(zone[0], d['digits'])} – {num(zone[1], d['digits'])}",
+                color=D_UP, fontsize=11, fontweight="bold", ha="left", va="bottom", zorder=7)
     if paths:
         ax.axvspan(n - 0.5, end, color="#ffffff", alpha=0.025, zorder=0)
     for name, pts, alt in paths:                                  # main solid, alternate dashed
