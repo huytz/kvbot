@@ -92,26 +92,18 @@ def position_data(pos, bars):
     risk = abs(pos["entry"] - pos.get("sl0", pos["sl"]))
     d = places(pos["entry"])
     t0 = pos.get("entry_ts", bars[-1][0])
-    at = next((i for i, b in enumerate(bars[k:]) if b[0] >= t0), 0)
-    later = pos.get("exit") is not None or bars[-1][0] > t0
+    closed = pos.get("exit") is not None
     more = {}
-    if later:
-        state = say("closed", "đã đóng") if pos.get("exit") is not None else say("stop moved", "dời SL")
-        marks = [(pos["sl0"], f"{say('First stop', 'SL ban đầu')} {fmt(pos['sl0'], d)}", "stop")] \
-            if pos.get("sl0") not in (None, pos["sl"]) else []
-        if pos.get("exit") is not None:
+    if closed or bars[-1][0] > t0:                               # an update: stop moved or closed
+        sl0 = pos.get("sl0", pos["sl"])
+        marks = [(sl0, f"{say('First stop', 'SL ban đầu')} {fmt(sl0, d)}", "stop")] if sl0 != pos["sl"] else []
+        if closed:
             marks.append((pos["exit"], f"{say('Closed', 'Đóng')} {fmt(pos['exit'], d)} · {pos['r']:+.2f}R", "exit"))
-        more = {"box_x": at, "marks": marks, "locked": (pos["sl"] - pos["entry"]) * sign > 0,
-                "title": f"{pos['side'].upper()} {pb_name(pos)} · 4h pullback · {state}",
-                "subtitle": f"{pos['symbol']} 4h · {say('entry candle closed', 'nến vào lệnh đóng lúc')} "
-                            f"{local_time(t0 + H4)}",
-                "sl_text": "" if pos.get("exit") is not None else
-                f"{say('Stop now', 'SL hiện tại')} {fmt(pos['sl'], d)}"}
-    return {**position_base(pos, bars, k, E, R, sign, risk, d), **more}
-
-
-def position_base(pos, bars, k, E, R, sign, risk, d):
-    from .strategies.pullback import pb_name
+        more = {"box_x": next((i for i, b in enumerate(bars[k:]) if b[0] >= t0), 0), "marks": marks,
+                "locked": (pos["sl"] - pos["entry"]) * sign > 0,
+                "title": f"{pos['side'].upper()} {pb_name(pos)} · 4h pullback · "
+                         + (say("closed", "đã đóng") if closed else say("stop moved", "dời SL")),
+                "sl_text": "" if closed else f"{say('Stop now', 'SL hiện tại')} {fmt(pos['sl'], d)}"}
     return {"bars": bars[k:], "ema": E[k:], "rsi": R[k:], "side": pos["side"], "digits": d,
             "entry": pos["entry"], "sl": pos["sl"], "target": pos["entry"] + sign * GUIDE_R * risk,
             "sl_text": f"{say('Stop', 'Cắt lỗ')} {fmt(pos['sl'], d)} ({risk / pos['entry'] * 100:.1f}%)",
@@ -122,11 +114,11 @@ def position_base(pos, bars, k, E, R, sign, risk, d):
             "step": bars[1][0] - bars[0][0], "mark": f"{pos['symbol']}, 4h",
             "title": f"{pos['side'].upper()} {pb_name(pos)} · 4h pullback",
             "subtitle": f"{pos['symbol']} 4h · {say('entry candle closed', 'nến vào lệnh đóng lúc')} "
-                        f"{local_time(bars[-1][0] + H4)}",
+                        f"{local_time(t0 + H4)}",
             "footer": say("Binance 4h candles, times in UTC+7. Green box = reward guide, red box = risk "
                           "to the stop. Signal only, not investment advice.",
                           "Nến 4h Binance, giờ UTC+7. Ô xanh = mốc lợi nhuận tham khảo, ô đỏ = rủi ro tới "
-                          "điểm cắt lỗ. Chỉ là tín hiệu, không phải lời khuyên đầu tư.")}
+                          "điểm cắt lỗ. Chỉ là tín hiệu, không phải lời khuyên đầu tư."), **more}
 
 
 def send_signal(cfg, text, pos=None, bars=None):

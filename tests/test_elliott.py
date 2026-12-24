@@ -122,18 +122,18 @@ class ElliottTest(unittest.TestCase):
                             lambda c, text: sent.append(text))
         self.assertEqual(sent, ["No Elliott chart for NOPE 1w: no data"])
 
-    def test_weekly_reads_all_of_spot_and_falls_back_to_the_perp(self):
+    def test_history_reads_spot_first_and_falls_back_to_the_perp(self):
         bars = bars_from(IMPULSE)
         with mock.patch.object(elliott, "fetch_klines", return_value=bars) as f:
             elliott.history(CFG, "CAKEUSDT", "1w", 0)
             elliott.history(CFG, "CAKEUSDT", "1d", 0)
-        self.assertEqual([c[0][2:] for c in f.call_args_list], [(999, 0, "spot"), (300, 0, "perp")])
+        self.assertEqual([c[0][2:] for c in f.call_args_list], [(999, 0, "spot"), (999, 0, "spot")])
         with mock.patch.object(elliott, "fetch_klines", side_effect=[RuntimeError("no data"), bars]) as f:
             self.assertEqual(elliott.history(CFG, "NEWUSDT", "1w", 0), bars)
         self.assertEqual(f.call_args[0][4], "perp")
-        many = [(i * 604800, 1, 2, 1, 1, 1) for i in range(400)]
-        self.assertEqual(len(elliott.prompt("X", "1w", many, []).split("close):\n")[1].splitlines()), 400)
-        self.assertEqual(len(elliott.prompt("X", "1d", many, []).split("close):\n")[1].splitlines()), 220)
+        many = [(i * 604800, 1, 2, 1, 1, 1) for i in range(600)]
+        self.assertEqual(len(elliott.prompt("X", "1w", many, []).split("close):\n")[1].splitlines()), 600)
+        self.assertEqual(len(elliott.prompt("X", "1d", many, []).split("close):\n")[1].splitlines()), 500)
 
     def test_broken_rules_are_said_in_the_caption(self):
         view = {"waves": [dict(w, pivot=i, ts=i, kind="H") for i, w in

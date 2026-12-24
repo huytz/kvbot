@@ -28,6 +28,8 @@ def fetch_klines(symbol, interval, limit, now, market="spot"):
                 check_bars(rows, step)
                 return rows[-limit:]
             except Exception as e:                                  # noqa: BLE001
+                if getattr(getattr(e, "response", None), "status_code", None) == 400:
+                    raise RuntimeError(f"no data: {e}") from e      # unknown symbol: a retry cannot help
                 last_err = e
                 log.warning("fetch %s %s failed: %s", base, interval, e)
                 time.sleep(3)

@@ -151,9 +151,14 @@ def pb_symbol(cfg, db, sym, bars, catchup=6, explain=None, drawn=None, queued=No
     """Advance one symbol through its newly closed 4h candles; returns messages.
 
     `explain(side, ts)` gives extra why-lines for an entry (trend view, pattern, news);
-    `drawn` collects {entry message: (position, candles up to the entry)} for the picture.
+    `drawn` collects {message: (position, candles up to that message)} for the picture.
     Every message is stored in the outbox with the same commit; `queued` gets {message: row id}."""
     ind, lines = indicators(bars), []
+    drawn = {} if drawn is None else drawn
+
+    def tell(text, p, j):
+        lines.append(text)
+        drawn[text] = (p, bars[:j + 1])
     key = "pb_last_" + sym
     last = int(meta_get(db, key, 0))
     todo = [j for j in range(len(bars)) if bars[j][0] > last][-(catchup if last else 1):]
@@ -169,10 +174,9 @@ def pb_symbol(cfg, db, sym, bars, catchup=6, explain=None, drawn=None, queued=No
             db.execute("UPDATE pullback SET status='closed', exit=?, exit_ts=?, result_r=?, sl=?, "
                        "best=?, last_ts=? WHERE id=?", (hit[1], bars[j][0] + H4, round(r, 3),
                                                          pos["sl"], pos["best"], pos["last_ts"], pos["id"]))
-            lines.append(pb_line(pos, f"{say('Closed at', 'Đóng ở')} {fmt(hit[1], places(hit[1]))} · {r:+.2f}R · "
-                                      f"{say('held', 'giữ')} {days:.1f} {say('days', 'ngày')}"))
-            if drawn is not None:
-                drawn[lines[-1]] = (dict(pos, exit=hit[1], r=r), bars[:j + 1])
+            tell(pb_line(pos, f"{say('Closed at', 'Đóng ở')} {fmt(hit[1], places(hit[1]))} · {r:+.2f}R · "
+                              f"{say('held', 'giữ')} {days:.1f} {say('days', 'ngày')}"),
+                 dict(pos, exit=hit[1], r=r), j)
             pos = None
         s = signal(bars, ind, j)
         if s and s[1] != bars[j][4]:
@@ -198,20 +202,17 @@ def pb_symbol(cfg, db, sym, bars, catchup=6, explain=None, drawn=None, queued=No
                                f"Last close is {last}: check the price first",
                                f"• TRỄ: nến này đóng lúc {when}, lúc đó bot không chạy. "
                                f"Giá đóng gần nhất là {last}: xem giá trước khi vào"))
-            lines.append("\n".join([
+            tell("\n".join([
                 pb_head(pos) + (f" · {say('LATE by', 'TRỄ')} {late}h" if late else ""),
                 f"{say('Entry', 'Vào')} {fmt(pos['entry'], d)} · SL {fmt(pos['sl'], d)} ({risk:.1f}%) · "
                 + say("trailing 3×ATR, no TP", "SL dời theo 3×ATR, không TP"),
-                "", say("Why this signal", "Lý do")] + why))
-            if drawn is not None:
-                drawn[lines[-1]] = (dict(pos), bars[:j + 1])
+                "", say("Why this signal", "Lý do")] + why), dict(pos), j)
     if pos and todo:
         a = ind[2][todo[-1]] or 0
         if abs(pos["sl"] - pos["sl_sent"]) >= 0.5 * a:          # tell only meaningful stop moves
-            lines.append(pb_line(pos, f"{say('Stop moved to', 'Dời SL về')} {fmt(pos['sl'], 2 if pos['sl'] < 100 else 0)}"))
             pos["sl_sent"] = pos["sl"]
-            if drawn is not None:
-                drawn[lines[-1]] = (dict(pos), bars[:todo[-1] + 1])
+            tell(pb_line(pos, f"{say('Stop moved to', 'Dời SL về')} {fmt(pos['sl'], 2 if pos['sl'] < 100 else 0)}"),
+                 dict(pos), todo[-1])
         db.execute("UPDATE pullback SET sl=?, best=?, last_ts=?, sl_sent=? WHERE id=?",
                    (pos["sl"], pos["best"], pos["last_ts"], pos["sl_sent"], pos["id"]))
     for text in lines:                                           # same commit as the position
@@ -278,8 +279,7 @@ def pullback_pass(cfg, db, now, send, picture=None):
             failed = True                                        # the other symbols still run
             continue
         for text in lines:                                       # one message per signal
-            ok = picture(cfg, text + footer(), *drawn[text]) if picture and text in drawn \
-                else send(cfg, text + footer())
+            ok = picture(cfg, text + footer(), *drawn[text]) if picture else send(cfg, text + footer())
             if ok is not False:
                 db.execute("DELETE FROM outbox WHERE id=?", (queued[text],))
                 db.commit()

@@ -8,9 +8,11 @@ from datetime import datetime, timezone
 from .claude import ask_claude
 from .core import STEP, log, places, say, word
 from .market import fetch_klines
+from .patterns import line_at
 from .trend import zigzag
 
-FRAMES = {"1d": (300, 220), "1w": (999, 999)}                   # candles asked, candles Claude reads (1w: all)
+CANDLES = 999                                                  # asked from Binance, one call
+FRAMES = {"1d": (500, False), "1w": (CANDLES, True)}            # candles Claude reads, whole history drawn
 SWING_PCTS = (6, 9, 13, 18, 25, 35, 50)                         # zigzag sizes tried, small first
 MAX_PIVOTS, MIN_PIVOTS = 22, 5
 LABELS = ["0", "1", "2", "3", "4", "5", "A", "B", "C", "W", "X", "Y"]
@@ -82,7 +84,7 @@ def pivots_for(bars):
 
 def prompt(sym, tf, bars, piv):
     day = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d")   # noqa: E731
-    rows = "\n".join(f"{day(b[0])},{b[1]:.6g},{b[2]:.6g},{b[3]:.6g},{b[4]:.6g}" for b in bars[-FRAMES[tf][1]:])
+    rows = "\n".join(f"{day(b[0])},{b[1]:.6g},{b[2]:.6g},{b[3]:.6g},{b[4]:.6g}" for b in bars[-FRAMES[tf][0]:])
     pts = "\n".join(f"#{i} {day(t)} {k} {p:.6g}" for i, (t, k, p) in enumerate(piv))
     return (f"Symbol: {sym}. Timeframe: {tf}. Last close: {bars[-1][4]:.6g}.\n\n"
             f"Zigzag pivots (number, date, H=high L=low, price); the last one is still open:\n{pts}\n\n"
@@ -168,14 +170,14 @@ def double_bottom(bars, a, m, b):
     out = next((i for i in range(b[0] + 1, n) if bars[i][4] > m[2]), None)
     end = (out, bars[out][4]) if out else (n - 1, bars[-1][4])
     pre = max(range(max(0, 2 * a[0] - b[0]), a[0]), key=lambda i: bars[i][2])   # high before the fall
-    slope = (m[2] - bars[pre][2]) / (m[0] - pre)
+    fall = [(pre, bars[pre][2]), (m[0], m[2])]
     stop = min(n - 1, m[0] + (b[0] - a[0]))
     base = sum(x[5] for x in bars[a[0]:b[0] + 1]) / (b[0] - a[0] + 1)
     return {"kind": "double_bottom", "level": m[2], "target": m[2] + tall, "prices": (a[2], b[2]),
             "done": out is not None, "x0": pre,
             "volume": bars[out][5] / base if out and base else None,
             "lines": [("solid", [(a[0], a[2]), (m[0], m[2]), (b[0], b[2]), end]),
-                      ("trend", [(pre, bars[pre][2]), (stop, m[2] + slope * (stop - m[0]))]),
+                      ("trend", [fall[0], (stop, line_at(fall, stop))]),
                       ("resist", [(a[0], m[2]), (n - 1, m[2])]), ("support", [(a[0], floor), (n - 1, floor)])],
             "labels": [(a[0], a[2], "1", False), (b[0], b[2], "2", False),
                        ((pre + m[0]) // 2, (bars[pre][2] + m[2]) / 2, "trend", True),
@@ -276,14 +278,13 @@ def caption(sym, tf, view):
 
 
 def history(cfg, sym, tf, now):
-    """Candles to count; 1w reads spot first, its history is longer than the perp's."""
-    markets = ["spot"] * (tf == "1w" and cfg["pullback_market"] != "spot") + [cfg["pullback_market"]]
-    for market in markets:
+    """Candles to count; spot is read first, its history is longer than the perp's."""
+    if cfg["pullback_market"] != "spot":
         try:
-            return fetch_klines(sym, tf, FRAMES[tf][0], now, market)
+            return fetch_klines(sym, tf, CANDLES, now, "spot")
         except RuntimeError:
-            if market == markets[-1]:
-                raise
+            pass                                                  # no spot pair: the perp has it
+    return fetch_klines(sym, tf, CANDLES, now, cfg["pullback_market"])
 
 
 def wave_chart(cfg, sym, tf, path, now=None):
@@ -299,8 +300,8 @@ def wave_chart(cfg, sym, tf, path, now=None):
                             SCHEMA), piv)
     first = next(i for i, b in enumerate(bars) if b[0] >= view["waves"][0]["ts"])
     view["patterns"] = find_patterns(bars)
-    cut = max(0, min([first - 12, len(bars) - 150] + [p["x0"] - 8 for p in view["patterns"]]))
-    cut = 0 if tf == "1w" else cut                                # 1w draws the whole history
+    whole = FRAMES[tf][1]
+    cut = 0 if whole else max(0, min([first - 12, len(bars) - 150] + [p["x0"] - 8 for p in view["patterns"]]))
     shown = bars[cut:]                                            # the count with its background
     names = {"cup": say("Cup", "Cốc"), "handle": say("Handle", "Tay cầm"), "1": say("Bottom 1", "Đáy 1"),
              "2": say("Bottom 2", "Đáy 2"), "neck": say("Resistance", "Kháng cự"), "rim": say("Rim", "Vành cốc"),
@@ -308,7 +309,7 @@ def wave_chart(cfg, sym, tf, path, now=None):
              "trend": say("Downtrend", "Xu hướng giảm"), "break": say("Breakout", "Điểm phá vỡ")}
     at = {b[0]: i for i, b in enumerate(shown)}
     render_waves({
-        "bars": shown, "step": STEP[tf], "digits": places(bars[-1][4]), "log": tf == "1w",
+        "bars": shown, "step": STEP[tf], "digits": places(bars[-1][4]), "log": whole,
         "waves": [dict(w, x=at[w["ts"]]) for w in view["waves"] if w["ts"] in at],
         "invalidation": view["invalidation"], "target": view["target"], "up": view["direction"] != "down",
         "patterns": [{"lines": [(st, [(x - cut, y) for x, y in pts]) for st, pts in p["lines"]],

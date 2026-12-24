@@ -27,3 +27,12 @@ class AggTest(unittest.TestCase):
             self.assertEqual(get.call_args[0][0], "https://api.binance.com/api/v3/klines")
         self.assertEqual((len(bars), bars[-1][4]), (30, 1.5))
 
+
+    def test_an_unknown_symbol_is_not_retried(self):
+        import requests
+        bad = requests.HTTPError("400 Bad Request", response=mock.Mock(status_code=400))
+        with mock.patch("kvbot.market.requests.get", return_value=mock.Mock(raise_for_status=mock.Mock(
+                side_effect=bad))) as get, mock.patch("kvbot.market.time.sleep") as nap:
+            with self.assertRaises(RuntimeError):
+                fetch_klines("NOPEUSDT", "1w", 30, 1_800_000_000)
+        self.assertEqual((get.call_count, nap.call_count), (1, 0))

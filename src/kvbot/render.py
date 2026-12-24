@@ -286,15 +286,16 @@ def render_position(d, path):
     if not later:
         ax.annotate("", xy=(x0 + w * 0.72, tgt), xytext=(x0 + w * 0.12, entry), zorder=6,
                     arrowprops={"arrowstyle": "->", "color": D_PATH, "linewidth": 2.2, "mutation_scale": 22})
+    labels = [(tgt, d["target_text"], D_UP, "bottom" if long else "top"),
+              (sl, d["sl_text"], D_DOWN, "top" if long else "bottom")]
     for y, text, kind in d.get("marks", []):                    # first stop, exit price
         col = D_PATH if kind == "exit" else "#9598a1"
         ax.hlines(y, x0, x0 + w, color=col, linewidth=1.3, linestyle="--", zorder=5)
-        ax.text(x0 + w, y, text, color=col, fontsize=11, fontweight="bold", ha="right", va="bottom",
-                zorder=7, bbox={"boxstyle": "square,pad=0.25", "fc": D_BG, "ec": "none", "alpha": 0.8})
-    for y, text, col, va in ((tgt, d["target_text"], D_UP, "bottom" if long else "top"),
-                             (sl, d["sl_text"], D_DOWN, "top" if long else "bottom")):
-        ax.text(x0 + w, y, text, color=col, fontsize=11, fontweight="bold", ha="right", va=va,
-                zorder=7, bbox={"boxstyle": "square,pad=0.25", "fc": D_BG, "ec": "none", "alpha": 0.8 if text else 0})
+        labels.append((y, text, col, "bottom"))
+    for y, text, col, va in labels:
+        if text:
+            ax.text(x0 + w, y, text, color=col, fontsize=11, fontweight="bold", ha="right", va=va,
+                    zorder=7, bbox={"boxstyle": "square,pad=0.25", "fc": D_BG, "ec": "none", "alpha": 0.8})
     ax.text(x0 - 1, entry, f"{d.get('entry_text', 'Entry')} {num(entry, d['digits'])} ", color=D_INK, fontsize=11,
             fontweight="bold", ha="right", va="center", zorder=7,
             bbox={"boxstyle": "square,pad=0.2", "fc": D_BG, "ec": "none", "alpha": 0.8})
