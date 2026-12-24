@@ -10,7 +10,7 @@ from .core import STEP, log, places, say, word
 from .market import fetch_klines
 from .trend import zigzag
 
-FRAMES = {"1d": (300, "%Y-%m-%d"), "1w": (260, "%Y-%m-%d")}    # candles asked, date format
+FRAMES = {"1d": (300, 220), "1w": (999, 999)}                   # candles asked, candles Claude reads (1w: all)
 SWING_PCTS = (6, 9, 13, 18, 25, 35, 50)                         # zigzag sizes tried, small first
 MAX_PIVOTS, MIN_PIVOTS = 22, 5
 LABELS = ["0", "1", "2", "3", "4", "5", "A", "B", "C", "W", "X", "Y"]
@@ -81,23 +81,22 @@ def pivots_for(bars):
 
 
 def prompt(sym, tf, bars, piv):
-    f = FRAMES[tf][1]
-    day = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime(f)   # noqa: E731
-    rows = "\n".join(f"{day(b[0])},{b[1]:.6g},{b[2]:.6g},{b[3]:.6g},{b[4]:.6g}" for b in bars[-220:])
+    day = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d")   # noqa: E731
+    rows = "\n".join(f"{day(b[0])},{b[1]:.6g},{b[2]:.6g},{b[3]:.6g},{b[4]:.6g}" for b in bars[-FRAMES[tf][1]:])
     pts = "\n".join(f"#{i} {day(t)} {k} {p:.6g}" for i, (t, k, p) in enumerate(piv))
     return (f"Symbol: {sym}. Timeframe: {tf}. Last close: {bars[-1][4]:.6g}.\n\n"
             f"Zigzag pivots (number, date, H=high L=low, price); the last one is still open:\n{pts}\n\n"
             f"{tf} candles (date,open,high,low,close):\n{rows}\n")
 
 
-def future(steps, last):
-    """Projected turns that are drawable: rising candle counts, prices within 5x of the last one."""
+def future(steps):
+    """Projected turns that are drawable: rising candle counts, prices above zero."""
     out, bars = [], 0
     for p in (steps if isinstance(steps, list) else [])[:MAX_STEPS]:
         price, b = p.get("price"), p.get("bars")
         if not (isinstance(price, (int, float)) and isinstance(b, int)) or isinstance(price, bool):
             break
-        if not (last / 5 < price < last * 5 and bars < b <= AHEAD):
+        if not (price > 0 and bars < b <= AHEAD):
             break
         out.append({"label": str(p.get("label", "")).strip()[:4], "price": float(price), "bars": b})
         bars = b
@@ -127,8 +126,8 @@ def clean(ans, piv):
     last, zone = piv[-1][2], [ans.get("spot_low"), ans.get("spot_high")]
     ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) and last / 5 < v < last * 5 for v in zone)
     out["spot"] = (float(min(zone)), float(max(zone))) if ok else None
-    out["projection"] = future(ans.get("projection"), piv[-1][2])
-    out["alt_projection"] = future(ans.get("alt_projection"), piv[-1][2])
+    out["projection"] = future(ans.get("projection"))
+    out["alt_projection"] = future(ans.get("alt_projection"))
     return out
 
 
@@ -163,11 +162,33 @@ BREAKS_VI = {"wave 2 passes the start of wave 1": "sóng 2 vượt qua gốc só
              "wave 3 is the shortest": "sóng 3 ngắn nhất"}
 
 
+def double_bottom(bars, a, m, b):
+    """Drawing of a double bottom: falling line, W, resistance, support, breakout and its volume."""
+    n, tall, floor = len(bars), m[2] - min(a[2], b[2]), min(a[2], b[2])
+    out = next((i for i in range(b[0] + 1, n) if bars[i][4] > m[2]), None)
+    end = (out, bars[out][4]) if out else (n - 1, bars[-1][4])
+    pre = max(range(max(0, 2 * a[0] - b[0]), a[0]), key=lambda i: bars[i][2])   # high before the fall
+    slope = (m[2] - bars[pre][2]) / (m[0] - pre)
+    stop = min(n - 1, m[0] + (b[0] - a[0]))
+    base = sum(x[5] for x in bars[a[0]:b[0] + 1]) / (b[0] - a[0] + 1)
+    return {"kind": "double_bottom", "level": m[2], "target": m[2] + tall, "prices": (a[2], b[2]),
+            "done": out is not None, "x0": pre,
+            "volume": bars[out][5] / base if out and base else None,
+            "lines": [("solid", [(a[0], a[2]), (m[0], m[2]), (b[0], b[2]), end]),
+                      ("trend", [(pre, bars[pre][2]), (stop, m[2] + slope * (stop - m[0]))]),
+                      ("resist", [(a[0], m[2]), (n - 1, m[2])]), ("support", [(a[0], floor), (n - 1, floor)])],
+            "labels": [(a[0], a[2], "1", False), (b[0], b[2], "2", False),
+                       ((pre + m[0]) // 2, (bars[pre][2] + m[2]) / 2, "trend", True),
+                       (n - 1, m[2], "neck", True), (n - 1, floor, "support", False)]
+            + ([(out, bars[out][4], "break", True)] if out else [])}
+
+
 def find_patterns(bars):
     """Live double bottom and cup and handle by fixed rules, largest swings first; x = candle index."""
     n, at, found = len(bars), {b[0]: i for i, b in enumerate(bars)}, {}
     high = lambda a, b: max((x[2] for x in bars[a:b]), default=0)            # noqa: E731
     low = lambda a, b: min((x[3] for x in bars[a:b]), default=float("inf"))  # noqa: E731
+    held = lambda i, p: min(x[4] for x in bars[max(0, i - 2):i + 3]) <= p * 1.1   # closes, not a wick
     for pct in reversed(SWING_PCTS):
         piv = [(at[t], k, p) for t, k, p in zigzag(bars, pct)]
         lows = [q for q in piv if q[1] == "L"]
@@ -177,23 +198,20 @@ def find_patterns(bars):
             top = max(range(a[0] + 1, b[0]), key=lambda x: bars[x][2])
             m, floor = (top, "H", bars[top][2]), min(a[2], b[2])
             tall = m[2] - floor
-            if (tall >= floor * 0.2 and abs(a[2] - b[2]) <= min(tall * 0.2, floor * 0.04)
+            gap = max(3, (b[0] - a[0]) // 5)                        # the peak sits between the lows
+            if (tall >= floor * 0.1 and abs(a[2] - b[2]) <= min(tall * 0.2, floor * 0.04)
+                    and a[0] + gap <= top <= b[0] - gap and held(a[0], a[2]) and held(b[0], b[2])
                     and low(a[0] + 1, b[0]) >= floor                        # no lower low between
                     and high(max(0, 2 * a[0] - b[0]), a[0]) > m[2]          # a fall came before
                     and low(b[0] + 1, n) >= floor * 0.97 and high(b[0] + 1, n) < m[2] + tall):
-                found["double_bottom"] = {
-                    "kind": "double_bottom", "level": m[2], "target": m[2] + tall, "prices": (a[2], b[2]),
-                    "done": any(x[4] > m[2] for x in bars[b[0] + 1:]), "x0": a[0],
-                    "lines": [("solid", [a[:1] + a[2:], m[:1] + m[2:], b[:1] + b[2:]]),
-                              ("dash", [(a[0], m[2]), (n - 1, m[2])])],
-                    "labels": [(a[0], a[2], "1", False), (b[0], b[2], "2", False),
-                               ((m[0] + n - 1) // 2, m[2], "neck", True)]}
+                found["double_bottom"] = double_bottom(bars, a, m, b)
         for j in range(len(piv) - 4, -1, -1):
             lr, cb, rr, hl = piv[j:j + 4]
             rim, deep, wide = min(lr[2], rr[2]), min(lr[2], rr[2]) - cb[2], rr[0] - lr[0]
             if ("cup_and_handle" not in found and [q[1] for q in (lr, cb, rr, hl)] == ["H", "L", "H", "L"]
                     and hl[0] >= n - n // 3 and wide >= 20 and 2 <= hl[0] - rr[0] <= wide // 2
                     and abs(lr[2] - rr[2]) <= deep * 0.25 and rr[2] - hl[2] <= deep * 0.5
+                    and held(cb[0], cb[2]) and lr[0] + wide // 5 <= cb[0] <= rr[0] - wide // 5
                     and low(max(0, lr[0] - wide), lr[0]) < lr[2] - deep * 0.5   # a rise came before
                     and low(hl[0] + 1, n) >= hl[2] and high(hl[0] + 1, n) < rr[2] + deep):
                 side = lambda x: lr if x < cb[0] else rr               # noqa: E731
@@ -214,11 +232,13 @@ def pattern_line(pat, num):
     a, b = pat["prices"]
     if pat["kind"] == "double_bottom":
         head = (f"🔂 {say('Double bottom', 'Hai đáy')} ({state}): {say('lows', 'đáy')} {num(a)} / {num(b)} · "
-                f"{say('neckline', 'đường viền cổ')} {num(pat['level'])}")
+                f"{say('resistance', 'kháng cự')} {num(pat['level'])}")
     else:
         head = (f"☕ {say('Cup and handle', 'Cốc tay cầm')} ({state}): {say('rim', 'vành')} {num(a)} · "
                 f"{say('cup low', 'đáy cốc')} {num(b)} · {say('breakout above', 'phá vỡ trên')} {num(pat['level'])}")
-    return f"{head} · {say('target', 'mục tiêu')} {num(pat['target'])}"
+    vol = pat.get("volume") and say(f" · breakout volume {pat['volume']:.1f}x the pattern average",
+                                    f" · khối lượng phá vỡ gấp {pat['volume']:.1f} lần trung bình mẫu")
+    return f"{head} · {say('target', 'mục tiêu')} {num(pat['target'])}{vol or ''}"
 
 
 def spot_line(view, num):
@@ -255,10 +275,21 @@ def caption(sym, tf, view):
         + say("ℹ️ A wave count is an opinion, not a signal", "ℹ️ Đếm sóng là nhận định, không phải tín hiệu")]))
 
 
+def history(cfg, sym, tf, now):
+    """Candles to count; 1w reads spot first, its history is longer than the perp's."""
+    markets = ["spot"] * (tf == "1w" and cfg["pullback_market"] != "spot") + [cfg["pullback_market"]]
+    for market in markets:
+        try:
+            return fetch_klines(sym, tf, FRAMES[tf][0], now, market)
+        except RuntimeError:
+            if market == markets[-1]:
+                raise
+
+
 def wave_chart(cfg, sym, tf, path, now=None):
     """Count the waves of `sym` on `tf` and draw them; returns the caption."""
     from .render import render_waves                              # matplotlib only when asked
-    bars = fetch_klines(sym, tf, FRAMES[tf][0], int(now or time.time()), cfg["pullback_market"])
+    bars = history(cfg, sym, tf, int(now or time.time()))
     piv, pct = pivots_for(bars)
     if len(piv) < MIN_PIVOTS:
         raise ValueError(say(f"only {len(piv)} swings on {tf}: too little history to count",
@@ -269,12 +300,15 @@ def wave_chart(cfg, sym, tf, path, now=None):
     first = next(i for i, b in enumerate(bars) if b[0] >= view["waves"][0]["ts"])
     view["patterns"] = find_patterns(bars)
     cut = max(0, min([first - 12, len(bars) - 150] + [p["x0"] - 8 for p in view["patterns"]]))
+    cut = 0 if tf == "1w" else cut                                # 1w draws the whole history
     shown = bars[cut:]                                            # the count with its background
     names = {"cup": say("Cup", "Cốc"), "handle": say("Handle", "Tay cầm"), "1": say("Bottom 1", "Đáy 1"),
-             "2": say("Bottom 2", "Đáy 2"), "neck": say("Neckline", "Viền cổ"), "rim": say("Rim", "Vành cốc")}
+             "2": say("Bottom 2", "Đáy 2"), "neck": say("Resistance", "Kháng cự"), "rim": say("Rim", "Vành cốc"),
+             "support": say("Support", "Hỗ trợ"),
+             "trend": say("Downtrend", "Xu hướng giảm"), "break": say("Breakout", "Điểm phá vỡ")}
     at = {b[0]: i for i, b in enumerate(shown)}
     render_waves({
-        "bars": shown, "step": STEP[tf], "digits": places(bars[-1][4]),
+        "bars": shown, "step": STEP[tf], "digits": places(bars[-1][4]), "log": tf == "1w",
         "waves": [dict(w, x=at[w["ts"]]) for w in view["waves"] if w["ts"] in at],
         "invalidation": view["invalidation"], "target": view["target"], "up": view["direction"] != "down",
         "patterns": [{"lines": [(st, [(x - cut, y) for x, y in pts]) for st, pts in p["lines"]],

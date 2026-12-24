@@ -259,7 +259,7 @@ def once(cfg, db):
         send_chart(run, db, bars, trend, f"{TRADE}{cfg['symbol']} M15 · new signal")
     if cfg["pullback"]:
         pullback_pass(cfg, db, now, push, send_signal)
-        pb_stops(cfg, db, now, push)
+        pb_stops(cfg, db, now, push, send_signal)
     if due and not first:                                 # after the signals: it can be slow
         refresh_trend(cfg, db, bars4h, bars1d, now, send)
     if cfg["events_source"] == "claude" and \
@@ -301,6 +301,6 @@ def watch_stops(cfg, db, until):
         poll_commands(cfg, db, wake, lambda word, arg: command(cfg, db, word, arg))
         if wake < until and cfg["pullback"]:
             try:
-                pb_stops(cfg, db, int(time.time()), push)
+                pb_stops(cfg, db, int(time.time()), push, send_signal)
             except Exception:                            # noqa: BLE001
                 log.exception("stop check failed")

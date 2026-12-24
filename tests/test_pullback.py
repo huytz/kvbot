@@ -137,8 +137,11 @@ class DeliveryTest(unittest.TestCase):
             pb_stops(CFG, db, now, lambda c, t: sent.append(t))
             self.assertEqual(sent, [])
             m15[-1] = (m15[-1][0], 99, 101.5, 98, 100, 1.0)
-            pb_stops(CFG, db, now, lambda c, t: sent.append(t))
+            drawn = []
+            pb_stops(CFG, db, now, lambda c, t: sent.append(t),
+                     lambda c, t, pos, b4: drawn.append((pos["exit"], pos["r"])) or sent.append(t))
             pb_stops(CFG, db, now, lambda c, t: sent.append(t))   # already closed: nothing more
+            self.assertEqual(drawn, [(101, -0.5)])                # the close goes out with its picture
             self.assertEqual(f.call_args[0][4], "perp")
         self.assertEqual(len(sent), 1)
         self.assertTrue(sent[0].startswith("[TRADE] SHORT BTC · 4h pullback\nClosed at 101 · -0.50R"))

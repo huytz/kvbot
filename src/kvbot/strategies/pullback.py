@@ -171,6 +171,8 @@ def pb_symbol(cfg, db, sym, bars, catchup=6, explain=None, drawn=None, queued=No
                                                          pos["sl"], pos["best"], pos["last_ts"], pos["id"]))
             lines.append(pb_line(pos, f"{say('Closed at', 'Đóng ở')} {fmt(hit[1], places(hit[1]))} · {r:+.2f}R · "
                                       f"{say('held', 'giữ')} {days:.1f} {say('days', 'ngày')}"))
+            if drawn is not None:
+                drawn[lines[-1]] = (dict(pos, exit=hit[1], r=r), bars[:j + 1])
             pos = None
         s = signal(bars, ind, j)
         if s and s[1] != bars[j][4]:
@@ -208,6 +210,8 @@ def pb_symbol(cfg, db, sym, bars, catchup=6, explain=None, drawn=None, queued=No
         if abs(pos["sl"] - pos["sl_sent"]) >= 0.5 * a:          # tell only meaningful stop moves
             lines.append(pb_line(pos, f"{say('Stop moved to', 'Dời SL về')} {fmt(pos['sl'], 2 if pos['sl'] < 100 else 0)}"))
             pos["sl_sent"] = pos["sl"]
+            if drawn is not None:
+                drawn[lines[-1]] = (dict(pos), bars[:todo[-1] + 1])
         db.execute("UPDATE pullback SET sl=?, best=?, last_ts=?, sl_sent=? WHERE id=?",
                    (pos["sl"], pos["best"], pos["last_ts"], pos["sl_sent"], pos["id"]))
     for text in lines:                                           # same commit as the position
@@ -220,7 +224,7 @@ def pb_symbol(cfg, db, sym, bars, catchup=6, explain=None, drawn=None, queued=No
     return lines
 
 
-def pb_stops(cfg, db, now, send):
+def pb_stops(cfg, db, now, send, picture=None):
     """Between 4h closes: close a position as soon as a 1m candle trades through its stop."""
     for row in db.execute("SELECT * FROM pullback WHERE status='open'").fetchall():
         pos = dict(row)
@@ -244,14 +248,20 @@ def pb_stops(cfg, db, now, send):
                    (pos["sl"], hit[0][0] + 60, round(r, 3), pos["id"]))
         cur = db.execute("INSERT INTO outbox(text) VALUES(?)", (text,))
         db.commit()
-        if send(cfg, text) is not False:
+        try:                                                     # the picture needs the 4h candles
+            b4 = picture and fetch_klines(pos["symbol"], "4h", 999, now, cfg["pullback_market"])
+        except Exception as e:                                   # noqa: BLE001
+            log.error("stop picture %s failed: %s", pos["symbol"], e)
+            b4 = None
+        ok = picture(cfg, text, dict(pos, exit=pos["sl"], r=r), b4) if b4 else send(cfg, text)
+        if ok is not False:
             db.execute("DELETE FROM outbox WHERE id=?", (cur.lastrowid,))
             db.commit()
 
 
 def pullback_pass(cfg, db, now, send, picture=None):
     """Once per 4h close: run the strategy on every symbol; `picture(cfg, text, pos, bars)`
-    sends an entry with its long/short chart. A sender returning False leaves the message
+    sends a signal with its long/short chart. A sender returning False leaves the message
     in the outbox for the next pass."""
     closed = (int(now) // H4 - 1) * H4                    # open time of the last closed 4h candle
     if int(meta_get(db, "pb_checked", 0)) >= closed:

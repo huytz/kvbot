@@ -73,6 +73,17 @@ class ChartTest(unittest.TestCase):
             self.assertEqual(post.call_count, 1)                     # one message: photo + caption
             self.assertTrue(post.call_args[0][0].endswith("/sendPhoto"))
             self.assertEqual(post.call_args[1]["data"]["caption"], "[TRADE] SHORT BTC · 4h pullback\nEntry 1")
+        t0 = bars[-20][0]                                            # a follow-up: stop moved, then closed
+        pos = {"symbol": "BTCUSDT", "side": "short", "entry": c, "sl0": c * 1.03, "sl": c * 0.99, "entry_ts": t0}
+        d = position_data(pos, bars)
+        self.assertEqual((d["box_x"], d["locked"], [m[2] for m in d["marks"]]), (130, True, ["stop"]))
+        self.assertIn("stop moved", d["title"])
+        d = position_data(dict(pos, exit=c * 0.99, r=0.33), bars)
+        self.assertEqual((d["marks"][-1][2], d["sl_text"]), ("exit", ""))
+        self.assertIn("+0.33R", d["marks"][-1][1])
+        with mock.patch("kvbot.telegram.requests.post", return_value=mock.Mock(ok=True)) as post:
+            self.assertTrue(send_signal(CFG, "[TRADE] SHORT BTC · 4h pullback\nClosed", dict(pos, exit=c, r=0), bars))
+        self.assertTrue(post.call_args[0][0].endswith("/sendPhoto"))
         with mock.patch("kvbot.telegram.requests.post", return_value=mock.Mock(ok=True)) as post:
             send_signal(dict(CFG, chart=False), "[TRADE] SHORT BTC · 4h pullback", pos, bars)
             send_signal(CFG, "[TRADE] SHORT BTC · " + "x" * 1100, pos, bars)   # too long for a caption

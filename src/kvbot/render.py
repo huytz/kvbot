@@ -6,6 +6,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt                      # noqa: E402
 from matplotlib.patches import Ellipse, Rectangle    # noqa: E402
+from matplotlib.ticker import LogLocator, NullFormatter    # noqa: E402
 
 TZ = timezone(timedelta(hours=7))
 BG, UP, DOWN, ACCENT = "#f6f2e6", "#1f7a5c", "#1c1c1c", "#8f2d1c"
@@ -262,7 +263,8 @@ def render_position(d, path):
         ax.add_patch(Rectangle((i - 0.36, min(o, c)), 0.72, max(abs(c - o), (h - l) * 0.01 or 1e-9),
                                facecolor=col, edgecolor=col, linewidth=0.4, zorder=4))
     entry, sl, tgt = d["entry"], d["sl"], d["target"]
-    lo, hi = min([b[3] for b in bars] + [sl, tgt]), max([b[2] for b in bars] + [sl, tgt])
+    ys = [sl, tgt] + [m[0] for m in d.get("marks", [])]
+    lo, hi = min([b[3] for b in bars] + ys), max([b[2] for b in bars] + ys)
     span = hi - lo
     ax.set_ylim(lo - span * 0.22, hi + span * 0.06)            # room below for the volume bars
     ax.set_xlim(-1, n + pad)
@@ -274,16 +276,25 @@ def render_position(d, path):
                 color=D_EMA, fontsize=9.5, va="center")
 
     # the position box: reward above the entry for a long, below for a short
-    x0, w = n + 1, pad - 4
-    ax.add_patch(Rectangle((x0, min(entry, tgt)), w, abs(tgt - entry), facecolor=D_WIN, alpha=0.85, zorder=2))
-    ax.add_patch(Rectangle((x0, min(entry, sl)), w, abs(sl - entry), facecolor=D_LOSS, alpha=0.9, zorder=2))
+    later = "box_x" in d                                        # an update: the box starts at the entry
+    x0 = d["box_x"] if later else n + 1
+    w, see = n + pad - 3 - x0, 0.4 if later else 0.85
+    ax.add_patch(Rectangle((x0, min(entry, tgt)), w, abs(tgt - entry), facecolor=D_WIN, alpha=see, zorder=2))
+    ax.add_patch(Rectangle((x0, min(entry, sl)), w, abs(sl - entry), alpha=see + 0.05, zorder=2,
+                           facecolor=D_WIN if d.get("locked") else D_LOSS))
     ax.hlines(entry, x0, x0 + w, color=D_INK, linewidth=1, zorder=5)
-    ax.annotate("", xy=(x0 + w * 0.72, tgt), xytext=(x0 + w * 0.12, entry), zorder=6,
-                arrowprops={"arrowstyle": "->", "color": D_PATH, "linewidth": 2.2, "mutation_scale": 22})
+    if not later:
+        ax.annotate("", xy=(x0 + w * 0.72, tgt), xytext=(x0 + w * 0.12, entry), zorder=6,
+                    arrowprops={"arrowstyle": "->", "color": D_PATH, "linewidth": 2.2, "mutation_scale": 22})
+    for y, text, kind in d.get("marks", []):                    # first stop, exit price
+        col = D_PATH if kind == "exit" else "#9598a1"
+        ax.hlines(y, x0, x0 + w, color=col, linewidth=1.3, linestyle="--", zorder=5)
+        ax.text(x0 + w, y, text, color=col, fontsize=11, fontweight="bold", ha="right", va="bottom",
+                zorder=7, bbox={"boxstyle": "square,pad=0.25", "fc": D_BG, "ec": "none", "alpha": 0.8})
     for y, text, col, va in ((tgt, d["target_text"], D_UP, "bottom" if long else "top"),
                              (sl, d["sl_text"], D_DOWN, "top" if long else "bottom")):
         ax.text(x0 + w, y, text, color=col, fontsize=11, fontweight="bold", ha="right", va=va,
-                zorder=7, bbox={"boxstyle": "square,pad=0.25", "fc": D_BG, "ec": "none", "alpha": 0.8})
+                zorder=7, bbox={"boxstyle": "square,pad=0.25", "fc": D_BG, "ec": "none", "alpha": 0.8 if text else 0})
     ax.text(x0 - 1, entry, f"{d.get('entry_text', 'Entry')} {num(entry, d['digits'])} ", color=D_INK, fontsize=11,
             fontweight="bold", ha="right", va="center", zorder=7,
             bbox={"boxstyle": "square,pad=0.2", "fc": D_BG, "ec": "none", "alpha": 0.8})
@@ -358,15 +369,26 @@ def render_waves(d, path):
     lo, hi = min([lo] + levels + ahead), max([hi] + levels + ahead)
     span = hi - lo
     end = n + max(pad, max((p["bars"] for _, pts, _ in paths for p in pts), default=0) + 8)
-    ax.set_ylim(lo - span * 0.10, hi + span * 0.12)
+    if d.get("log") and lo > 0:                                   # long histories: equal % moves look equal
+        ax.set_yscale("log")
+        ax.set_ylim(lo / (hi / lo) ** 0.10, hi * (hi / lo) ** 0.12)
+        ax.yaxis.set_major_locator(LogLocator(base=10, subs=(1, 2, 5)))
+        ax.yaxis.set_minor_formatter(NullFormatter())
+    else:
+        ax.set_ylim(lo - span * 0.10, hi + span * 0.12)
     ax.set_xlim(-1, end)
+    looks = {"solid": ("#e040fb", 2.4, "-"), "dash": ("#e040fb", 1.2, "--"), "trend": ("#4c8dff", 1.6, "-"),
+             "resist": (D_DOWN, 1.6, "-"), "support": (D_UP, 1.6, "-")}
     for pat in d.get("patterns") or []:                           # chart patterns in purple
         for style, pts in pat["lines"]:
-            ax.plot([x for x, _ in pts], [y for _, y in pts], color="#e040fb", zorder=5,
-                    linewidth=2.4 if style == "solid" else 1.2, linestyle="-" if style == "solid" else "--")
+            col, width, dash = looks[style]
+            ax.plot([x for x, _ in pts], [y for _, y in pts], color=col, linewidth=width, linestyle=dash,
+                    zorder=5)
         for x, y, text, above in pat["labels"]:
-            ax.annotate(text, xy=(x, y), xytext=(0, 9 if above else -26), textcoords="offset points",
-                        ha="center", va="center", fontsize=11, fontweight="bold", color="#e040fb", zorder=7)
+            edge = x >= n - 1                                     # line names sit at the right end
+            ax.annotate(text, xy=(x, y), xytext=(6 if edge else 0, 0 if edge else 9 if above else -26),
+                        textcoords="offset points", ha="left" if edge else "center", va="center",
+                        fontsize=11, fontweight="bold", color="#e040fb", zorder=7)
     if zone:
         ax.axhspan(zone[0], zone[1], color=D_UP, alpha=0.16, zorder=1)
         ax.text(0.5, zone[1], f"{zone[2]} {num(zone[0], d['digits'])} – {num(zone[1], d['digits'])}",

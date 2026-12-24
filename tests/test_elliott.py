@@ -87,11 +87,12 @@ class ElliottTest(unittest.TestCase):
 
     def test_only_a_drawable_path_ahead_is_kept(self):
         step = lambda label, price, bars: {"label": label, "price": price, "bars": bars}   # noqa: E731
-        self.assertEqual([p["bars"] for p in future([step("4", 90, 5), step("5", 130, 30)], 100)], [5, 30])
-        self.assertEqual(len(future([step("4", 90, 5), step("5", 130, 5), step("A", 100, 9)], 100)), 1)
-        self.assertEqual(future([step("5", 900, 5)], 100), [])                   # 9x away: not drawn
-        self.assertEqual(future([step("5", 130, 400)], 100), [])                 # too far ahead
-        self.assertEqual(future(None, 100), [])
+        self.assertEqual([p["bars"] for p in future([step("4", 90, 5), step("5", 130, 30)])], [5, 30])
+        self.assertEqual(len(future([step("4", 90, 5), step("5", 130, 5), step("A", 100, 9)])), 1)
+        self.assertEqual(len(future([step("5", 900, 5)])), 1)                # far targets are drawn
+        self.assertEqual(future([step("5", -1, 5)]), [])
+        self.assertEqual(future([step("5", 130, 400)]), [])                 # too far ahead
+        self.assertEqual(future(None), [])
 
     def test_double_bottom_and_cup_are_found_only_when_the_rules_hold(self):
         kinds = lambda path: [p["kind"] for p in find_patterns(bars_from(path))]   # noqa: E731
@@ -101,10 +102,18 @@ class ElliottTest(unittest.TestCase):
         self.assertEqual(kinds([100, 200, 130, 195, 175, 185]), ["cup_and_handle"])
         self.assertEqual(kinds([100, 200, 130, 195, 150, 160]), [])               # handle too deep
         self.assertEqual(kinds(IMPULSE), [])
+        broke = find_patterns(bars_from([300, 100, 200, 103, 230]))[0]
+        self.assertTrue(broke["done"])
+        self.assertIn("breakout volume 1.0x", pattern_line(broke, lambda x: f"{x:,.0f}"))
+        self.assertEqual([lab[2] for lab in broke["labels"]][-1], "break")
+        wick = bars_from([300, 200, 250, 103, 150])                              # low 1 is one long wick
+        t, o, h, l, c, v = wick[9]
+        wick[9] = (t, o, h, 100.0, c, v)
+        self.assertEqual(find_patterns(wick), [])
         pat = find_patterns(bars_from([300, 100, 200, 103, 150]))[0]
         self.assertEqual((round(pat["level"]), round(pat["target"]), pat["done"]), (200, 301, False))
         line = pattern_line(pat, lambda x: f"{x:,.0f}")
-        self.assertTrue(line.startswith("🔂 Double bottom (forming): lows 100 / 103 · neckline 200 · target 30"))
+        self.assertTrue(line.startswith("🔂 Double bottom (forming): lows 100 / 103 · resistance 200 · target 30"))
 
     def test_a_failure_becomes_one_line(self):
         sent = []
@@ -112,6 +121,19 @@ class ElliottTest(unittest.TestCase):
             send_wave_chart(CFG, "NOPEUSDT", "1w", lambda *a: sent.append(a) or True,
                             lambda c, text: sent.append(text))
         self.assertEqual(sent, ["No Elliott chart for NOPE 1w: no data"])
+
+    def test_weekly_reads_all_of_spot_and_falls_back_to_the_perp(self):
+        bars = bars_from(IMPULSE)
+        with mock.patch.object(elliott, "fetch_klines", return_value=bars) as f:
+            elliott.history(CFG, "CAKEUSDT", "1w", 0)
+            elliott.history(CFG, "CAKEUSDT", "1d", 0)
+        self.assertEqual([c[0][2:] for c in f.call_args_list], [(999, 0, "spot"), (300, 0, "perp")])
+        with mock.patch.object(elliott, "fetch_klines", side_effect=[RuntimeError("no data"), bars]) as f:
+            self.assertEqual(elliott.history(CFG, "NEWUSDT", "1w", 0), bars)
+        self.assertEqual(f.call_args[0][4], "perp")
+        many = [(i * 604800, 1, 2, 1, 1, 1) for i in range(400)]
+        self.assertEqual(len(elliott.prompt("X", "1w", many, []).split("close):\n")[1].splitlines()), 400)
+        self.assertEqual(len(elliott.prompt("X", "1d", many, []).split("close):\n")[1].splitlines()), 220)
 
     def test_broken_rules_are_said_in_the_caption(self):
         view = {"waves": [dict(w, pivot=i, ts=i, kind="H") for i, w in

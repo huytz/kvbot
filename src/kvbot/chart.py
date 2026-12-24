@@ -81,13 +81,37 @@ GUIDE_R, POSITION_BARS = 2.0, 150                       # reward box when there 
 
 
 def position_data(pos, bars):
-    """What the long/short picture of a 4h pullback entry shows: `bars` end at the entry candle."""
+    """What the long/short picture of a 4h pullback signal shows; `bars` end at its last candle.
+
+    At the entry the box sits right of the candles; later (stop moved, closed) it starts at the
+    entry candle and shows the stop as it is now."""
     from .strategies.pullback import indicators, pb_name
     E, R, _ = indicators(bars)
     k = max(0, len(bars) - POSITION_BARS)
     sign = 1 if pos["side"] == "long" else -1
-    risk = abs(pos["entry"] - pos["sl"])
+    risk = abs(pos["entry"] - pos.get("sl0", pos["sl"]))
     d = places(pos["entry"])
+    t0 = pos.get("entry_ts", bars[-1][0])
+    at = next((i for i, b in enumerate(bars[k:]) if b[0] >= t0), 0)
+    later = pos.get("exit") is not None or bars[-1][0] > t0
+    more = {}
+    if later:
+        state = say("closed", "đã đóng") if pos.get("exit") is not None else say("stop moved", "dời SL")
+        marks = [(pos["sl0"], f"{say('First stop', 'SL ban đầu')} {fmt(pos['sl0'], d)}", "stop")] \
+            if pos.get("sl0") not in (None, pos["sl"]) else []
+        if pos.get("exit") is not None:
+            marks.append((pos["exit"], f"{say('Closed', 'Đóng')} {fmt(pos['exit'], d)} · {pos['r']:+.2f}R", "exit"))
+        more = {"box_x": at, "marks": marks, "locked": (pos["sl"] - pos["entry"]) * sign > 0,
+                "title": f"{pos['side'].upper()} {pb_name(pos)} · 4h pullback · {state}",
+                "subtitle": f"{pos['symbol']} 4h · {say('entry candle closed', 'nến vào lệnh đóng lúc')} "
+                            f"{local_time(t0 + H4)}",
+                "sl_text": "" if pos.get("exit") is not None else
+                f"{say('Stop now', 'SL hiện tại')} {fmt(pos['sl'], d)}"}
+    return {**position_base(pos, bars, k, E, R, sign, risk, d), **more}
+
+
+def position_base(pos, bars, k, E, R, sign, risk, d):
+    from .strategies.pullback import pb_name
     return {"bars": bars[k:], "ema": E[k:], "rsi": R[k:], "side": pos["side"], "digits": d,
             "entry": pos["entry"], "sl": pos["sl"], "target": pos["entry"] + sign * GUIDE_R * risk,
             "sl_text": f"{say('Stop', 'Cắt lỗ')} {fmt(pos['sl'], d)} ({risk / pos['entry'] * 100:.1f}%)",
